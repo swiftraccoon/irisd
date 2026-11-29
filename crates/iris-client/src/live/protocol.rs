@@ -159,6 +159,38 @@ pub enum LiveError {
     AwaitingSync,
 }
 
+impl LiveError {
+    /// Whether a viewer ends the session on this refusal, or drops the
+    /// fragment and reads on. A session ends on a message whose framing
+    /// breaks the protocol, on an init segment that yields no configuration,
+    /// and on a fragment while the decoder holds none. No fragment decodes
+    /// then until the init segment that the next session opens with. Every
+    /// other refusal is of one fragment, which the viewer drops.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use iris_client::live::{LiveDecoder, LiveError};
+    ///
+    /// let mut decoder = LiveDecoder::new();
+    /// // A fragment before any init segment: nothing decodes in this session.
+    /// let refused = decoder.decode(&[iris_client::live::MSG_FRAGMENT]);
+    /// assert_eq!(refused, Err(LiveError::NoConfig));
+    /// assert!(LiveError::NoConfig.ends_session());
+    /// // A sample before the sync sample is one fragment to drop.
+    /// assert!(!LiveError::AwaitingSync.ends_session());
+    /// ```
+    #[must_use]
+    pub fn ends_session(&self) -> bool {
+        match self {
+            Self::Empty | Self::UnknownType(_) | Self::Config(_) | Self::NoConfig => true,
+            Self::Fragment | Self::DecodeTime(_) | Self::SampleCount(_) | Self::AwaitingSync => {
+                false
+            }
+        }
+    }
+}
+
 /// Where a live feed puts what it receives: the input of a view's decoder.
 /// A feed calls [`LiveSink::reset`] as each session opens, before its first
 /// message, and [`LiveSink::push`] with each message in the order received.
@@ -406,6 +438,46 @@ mod tests {
         let refused = LiveError::DecodeTime(past_i64());
         let source = refused.source().map(ToString::to_string);
         assert_eq!(source, Some(past_i64().to_string()));
+    }
+
+    #[test]
+    fn an_empty_message_ends_the_session() {
+        assert!(LiveError::Empty.ends_session());
+    }
+
+    #[test]
+    fn an_unknown_type_ends_the_session() {
+        assert!(LiveError::UnknownType(0x7f).ends_session());
+    }
+
+    #[test]
+    fn a_refused_init_segment_ends_the_session() {
+        assert!(LiveError::Config(DecoderConfigError::NoSampleEntry).ends_session());
+    }
+
+    #[test]
+    fn a_fragment_without_a_configuration_ends_the_session() {
+        assert!(LiveError::NoConfig.ends_session());
+    }
+
+    #[test]
+    fn a_malformed_fragment_is_dropped() {
+        assert!(!LiveError::Fragment.ends_session());
+    }
+
+    #[test]
+    fn a_fragment_with_a_decode_time_past_the_range_is_dropped() {
+        assert!(!LiveError::DecodeTime(past_i64()).ends_session());
+    }
+
+    #[test]
+    fn a_fragment_of_two_samples_is_dropped() {
+        assert!(!LiveError::SampleCount(2).ends_session());
+    }
+
+    #[test]
+    fn a_sample_before_the_sync_sample_is_dropped() {
+        assert!(!LiveError::AwaitingSync.ends_session());
     }
 
     #[test]

@@ -16,6 +16,7 @@
 //! `onvif-call` sends only `Get` operations and the PullPoint subscription
 //! operations, whose subscriptions expire.
 
+mod apple;
 mod bench;
 mod doc;
 mod gh_commit;
@@ -62,6 +63,8 @@ enum Command {
     /// Document the workspace with warnings as errors, so that the links
     /// between its crates resolve.
     Doc,
+    /// Run a build step of the Apple viewer.
+    Apple(apple::Args),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -75,5 +78,6 @@ fn main() -> anyhow::Result<()> {
         Command::GhCommit(args) => gh_commit::run(&args),
         Command::Standards(args) => standards::run(&args),
         Command::Doc => doc::run(),
+        Command::Apple(args) => apple::run(&args),
     }
 }

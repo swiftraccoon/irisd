@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::Parser;
+use iris_core::duration::parse_duration;
 use iris_core::time::WallUs;
 use iris_mp4::index::{
     FLAG_DISCONTINUITY_BEFORE, FLAG_FRAMES_LEFT_OUT, FLAG_FRAMES_TWICE, IndexHeader, IndexRecord,
@@ -44,7 +45,7 @@ pub struct Args {
     #[arg(long, default_value_t = 1_024, value_parser = clap::value_parser!(u32).range(1..))]
     frame_samples: u32,
     /// The length of a window.
-    #[arg(long, value_parser = humantime::parse_duration, default_value = "10m")]
+    #[arg(long, value_parser = parse_duration, default_value = "10m")]
     window: Duration,
     /// Fail when the timestamps or the wall clock have moved further than
     /// this many milliseconds since a run's first window.

@@ -1537,6 +1537,8 @@ mod tests {
         }
     }
 
+    // `rustix` gives `mkfifoat` on Linux and not on macOS.
+    #[cfg(target_os = "linux")]
     #[test]
     fn fifo_artifacts_are_rejected_without_blocking() {
         let parent = tempfile::tempdir().unwrap();

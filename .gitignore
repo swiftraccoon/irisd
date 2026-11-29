@@ -30,3 +30,13 @@ fuzz/coverage/
 
 # Machine-specific settings that `just` loads (the justfile says which).
 .env
+
+# The Apple viewer's build output: what `just apple-ffi` generates, the project XcodeGen writes,
+# SwiftPM's and Xcode's build directories and user data, and the signing settings, which name a
+# person's team and bundle identifier.
+/apple/IrisKit/Generated/
+/apple/Iris.xcodeproj/
+/apple/Signing.local.xcconfig
+.build/
+.swiftpm/
+xcuserdata/

@@ -182,7 +182,8 @@ into its private root.
 - `iris-tools standards tree | commits RANGE [--lenient] | message FILE | hooks` — the rules of
   `STANDARDS.md` and the root `AGENTS.md` that a program can decide (`STANDARDS.md` §1 lists
   them). `tree` reads every file git tracks or would track, so a breach is found before it is
-  staged. It checks the names its documents give against the code of those files. It checks
+  staged. It checks the names its documents give against the code of those files. It reads the
+  comments of a Swift file under the prose rules, and the names of its tests. It checks
   the rustdoc of each public item of a library for an example, and each error text of a crate
   for a test that asserts it. `commits` reads each commit of a range, its message and the paths
   and lockfile packages it changes; `message` reads the message of the commit being made against
@@ -213,6 +214,61 @@ into its private root.
   writes the documentation to another directory, where the command made no directory. It exits
   with cargo's status when the check or the documentation fails, and with 128 plus the signal's
   number when a signal stopped cargo. `just doc` runs it.
+- `iris-tools apple ffi` — on a Mac with Xcode, packages the binding of the Apple viewer.
+  It builds `iris-ffi` alone as a static library for five targets: iOS, the iOS simulator on
+  two architectures, and macOS on two. It builds at the deployment targets iOS 27.0 and macOS
+  27.0, in a target directory named for them. It merges the simulator libraries and the macOS
+  libraries with `lipo`, generates the Swift from the macOS library with the generator that
+  `iris-ffi` builds, and assembles an XCFramework with `xcodebuild`. It writes the XCFramework
+  and the Swift under `apple/IrisKit/Generated/`, which git ignores. Before any build it lists
+  the graph of the binding with `cargo tree`. It stops when the graph holds `reqwest`, `tokio`,
+  `rustls`, `cc`, a crate of the `aws-lc` family, or a crate whose name ends in `-sys`. It
+  empties what an earlier run packaged only after every library is built. `just apple-ffi` runs
+  it.
+- `iris-tools apple check` — on a Mac, checks the Swift tree of the Apple viewer. It runs
+  `apple ffi` first. It then runs `swift format lint --strict --recursive` over the
+  hand-written Swift that exists: the manifest, the sources, and the tests of the package, and
+  the sources of the app. It never lints the generated Swift. It then runs `swift test` over
+  the package, with SwiftPM's build under `target/apple-swiftpm`. It then writes the Xcode
+  project with `xcodegen` and builds the app with `xcodebuild` for macOS, the iOS simulator,
+  and iOS, under `target/apple-xcode`. Each build is signed with the team of
+  `apple/Signing.local.xcconfig`, and may ask Apple for a provisioning profile. The command
+  stops before anything else when that file is absent. It stops at the first command that
+  fails. It stops too when the tests or a build of the app print a warning: those commands
+  end with success whatever the compiler warns of. `just apple-check` runs it.
+- `iris-tools apple signing` — on a Mac, writes `apple/Signing.local.xcconfig`, which git
+  ignores, when the file is absent. The file sets automatic signing, the team, and the bundle
+  identifier of the app. It lists the Apple Development certificates with `security`, reads
+  the subject of each with `openssl`, and takes the team from the organizational unit. It
+  stops when the certificates name no team or more than one. The bundle identifier is a fixed
+  prefix and sixteen hexadecimal digits from the random source of the system. The file is
+  created for its owner alone. No message of the command holds the team or the identifier.
+  `just apple-signing` runs it.
+- `iris-tools apple device` — on a Mac, packages the binding as `apple ffi` does, builds the
+  signed app for one iPhone, installs it there with `xcrun devicectl`, and launches it. The
+  phone is the one that the variable `IRIS_DEVICE` names, or else a line `IRIS_DEVICE = <udid>`
+  of the signing file. Without either, it is the one paired physical iPhone that `devicectl`
+  lists, and the command stops when that list holds none or more than one. The bundle
+  identifier to launch is the one of the signing file. No message of the command holds a
+  device identifier or the bundle identifier. `just apple-device` runs it.
+  When `IRISD_API` and `IRISD_TOKEN` name a daemon, the command hands both to the app between
+  the install and the launch. It writes them to a file for its owner alone under
+  `target/apple-device`, has `devicectl` copy the file into the container of the app, and
+  removes its own copy. One variable without the other stops the command.
+- `iris-tools apple mac` — on a Mac, packages the binding, builds the signed Mac app, and
+  opens it. When `IRISD_API` and `IRISD_TOKEN` name a daemon, it first leaves both for the app
+  in a file for its owner alone. The file is in the directory of Application Support, under
+  the home directory, named by the bundle identifier of the signing file. The file is moved
+  into place whole, since the app reads it the moment it arrives. `just apple-mac` runs it.
+- `iris-tools apple live` — on a Mac, packages the binding and runs the suite `LiveDaemon` of
+  the Swift package alone. The suite fetches the camera list of a running daemon and checks
+  it, and reads a live feed of the first camera through the live decoder. It fetches the
+  recording of a window of that camera through its checks.
+  `IRISD_API` names the origin of the daemon and `IRISD_TOKEN` its bearer. The command stops
+  when either is missing or empty. It reads neither value, and the suite inherits both. It
+  fails when the tests end well without the line that each check of the suite leaves in a
+  mark when it passed.
+  `just apple-live` runs it.
 
 ## How it is used
 

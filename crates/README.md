@@ -17,15 +17,17 @@ root applies to all of them.
 | `irisd` | the binary: `run`, `record`, `inspect`, `clocks`, `recover`, `hls`, `serve` |
 | `iris-replay` | RTSP replay server: recordings as synthetic cameras for benchmarks and fault injection |
 | `iris-tls` | the TLS client trust the viewer and the tools share: platform roots plus an optional CA file |
-| `iris-client` | the rules a viewer applies to the daemon's API and to what the daemon serves, without input or output. The crate contains the API origin, the API's requests and the checks of their answers, the answer types and validators, and the VOD playlist rules. It contains the timeline model and the playback selection, which gives each playlist body the name a player requests. It contains the media time of a live fragment and the rule that places a camera's live sound against its picture. It contains the live feed's message framing, reconnect policy, and byte budget. It contains the live decoder, which reads a live message into a decoder configuration or one sample. The Linux viewer uses the crate, which is shaped for the planned iOS and macOS viewer |
+| `iris-client` | the rules a viewer applies to the daemon's API and to what the daemon serves, without input or output. The crate contains the API origin, the API's requests and the checks of their answers, the answer types and validators, and the VOD playlist rules. It contains the timeline model and the playback selection, which gives each playlist body the name a player requests. It contains the media time of a live fragment and the rule that places a camera's live sound against its picture. It contains the live feed's message framing, reconnect policy, and byte budget. It contains the live decoder, which reads a live message into a decoder configuration or one sample. The Linux viewer uses the crate, and the iOS and macOS viewer takes it through `iris-ffi` |
+| `iris-ffi` | the Apple viewer's binding: the part of `iris-client` its Swift calls, exported through UniFFI |
 | `iris-transport` | the Linux viewer's transport: the requests of `iris-client` over reqwest and tungstenite, the export download, and the live feed loop |
 | `iris-gui` | Linux viewer: GTK 4 live grid, focus, playback timeline, event retention, thumbnails, export |
-| `iris-tools` | the tools binary: log summaries, the soak sampler and report, the benchmark driver, camera probes, signed commits, the standards checks, the workspace's documentation |
+| `iris-tools` | the tools binary: log summaries, the soak sampler and report, the benchmark driver, camera probes, signed commits, the standards checks, the workspace's documentation, the Apple viewer's build steps |
 
 ## The rest of the repository
 
 | Path | Contents |
 |---|---|
+| `../apple/` | the Apple viewer's Swift tree: its XcodeGen description, the app's sources, and the Swift package over the binding that `just apple-ffi` packages there (see its README) |
 | `../third_party/` | vendored dependencies with local patches (see its README) |
 | `../packaging/` | systemd unit, sysusers file, and the install guide |
 | `../fuzz/` | cargo-fuzz targets for the parsers, with their own workspace, lockfile, and pinned nightly |

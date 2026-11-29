@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use iris_core::duration::parse_duration;
 use iris_core::time::TIMESCALE;
 use iris_replay::media::Media;
 use iris_replay::rtp::RtpTimestamp;
@@ -57,12 +58,12 @@ struct Args {
     #[arg(long, value_name = "N")]
     drop_every: Option<NonZeroU64>,
     /// Pause sending once, this long after PLAY.
-    #[arg(long, value_parser = humantime::parse_duration, value_name = "DURATION")]
+    #[arg(long, value_parser = parse_duration, value_name = "DURATION")]
     stall_after: Option<Duration>,
     /// Length of the stall.
     #[arg(
         long,
-        value_parser = humantime::parse_duration,
+        value_parser = parse_duration,
         default_value = "10s",
         value_name = "DURATION"
     )]

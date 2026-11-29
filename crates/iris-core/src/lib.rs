@@ -41,6 +41,7 @@
 //! ```
 
 pub mod config;
+pub mod duration;
 pub mod event;
 pub mod id;
 pub mod metrics;

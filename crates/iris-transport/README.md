@@ -4,7 +4,7 @@ The Linux viewer's transport: the requests of `iris-client` over reqwest and tun
 export download, and the live feed loop. `iris-client` (`crates/iris-client`) builds each
 request, checks each answer, and defines the live protocol with its reconnect policy, without
 input or output. This crate carries them for the Linux viewer (`crates/iris-gui`), the one crate
-that depends on it. The planned iOS and macOS viewer that `docs/research/15-apple-clients.md` §4
+that depends on it. The iOS and macOS viewer that `docs/research/15-apple-clients.md` §4
 designs carries its requests and feeds through its platform, and takes nothing from this crate.
 
 ## What it provides

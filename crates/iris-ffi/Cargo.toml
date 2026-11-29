@@ -1,0 +1,29 @@
+[package]
+name = "iris-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The Apple viewer's binding: the part of iris-client its Swift calls, through UniFFI"
+
+[features]
+default = []
+# Builds the Swift generator at the UniFFI release of the library.
+bindgen = ["uniffi/cargo-metadata", "uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen-swift"
+required-features = ["bindgen"]
+
+[dependencies]
+iris-client = { workspace = true }
+iris-core = { workspace = true }
+iris-mp4 = { workspace = true }
+thiserror = { workspace = true }
+uniffi = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true

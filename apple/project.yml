@@ -1,0 +1,30 @@
+name: Iris
+options:
+  deploymentTarget: { iOS: "27.0", macOS: "27.0" }
+configFiles: { Debug: Iris.xcconfig, Release: Iris.xcconfig }
+packages:
+  IrisKit: { path: IrisKit }
+targets:
+  Iris:
+    type: application
+    supportedDestinations: [iOS, macOS]
+    sources: [Iris]
+    scheme: {}
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Iris/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Iris
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: >-
+          UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown
+          UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        CODE_SIGN_ENTITLEMENTS: Iris/Iris.entitlements
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+    dependencies:
+      - { package: IrisKit, product: IrisKit }
+      - { package: IrisKit, product: IrisFFI }

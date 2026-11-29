@@ -22,7 +22,8 @@
 //!
 //! A viewer that decodes the feed itself hands each message to a
 //! [`LiveDecoder`] instead of a sink. `docs/research/15-apple-clients.md` §4
-//! designs the planned iOS and macOS viewer that way. An init segment gives
+//! designs the live views of the iOS and macOS viewer that way. An init
+//! segment gives
 //! the [`LiveItem::Config`] its decoder is configured with. A fragment gives
 //! the [`LiveItem::Sample`] it holds: a [`LiveSample`] placed by its offset
 //! and length in the message. The viewer wraps that range of the buffer it

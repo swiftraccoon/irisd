@@ -14,7 +14,8 @@ use super::{prose, text};
 const WIDTH: usize = 100;
 
 /// The directories a path in a document starts from.
-const ROOTS: [&str; 8] = [
+const ROOTS: [&str; 9] = [
+    "apple/",
     "crates/",
     "docs/",
     "fuzz/",
@@ -346,6 +347,18 @@ mod tests {
         assert_eq!(rules("the $1 fragment"), [(1, Rule::Leftover)]);
         assert_eq!(rules("the ${1}s and \\2"), [(1, Rule::Leftover)]);
         assert_eq!(rules("run `sed 's/a/$1/'` for $HOME"), []);
+    }
+
+    #[test]
+    fn a_named_path_under_apple_must_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("justfile"), "check:\n").unwrap();
+        let repo = Repo::open(dir.path().to_owned());
+        let found: Vec<String> = check("README.md", "See `apple/x.md`.\n", &repo)
+            .into_iter()
+            .map(|finding| finding.message)
+            .collect();
+        assert_eq!(found, ["`apple/x.md` does not exist"]);
     }
 
     #[test]

@@ -14,7 +14,9 @@ fault-tested without hardware: cost measurements, chaos runs, and the integratio
   loopback also needs `--allow-remote`), `--max-connections N` (default 256), `--mtu`,
   `--once`, `--burst` or `--pace` (not both), `--drop-every N` (N at least 1),
   `--stall-after DURATION`, `--stall-for DURATION`, `--base-rtp TICKS` (the RTP timestamp of
-  each session's first frame, to put the 32-bit wrap inside a stream). `Options` also offers
+  each session's first frame, to put the 32-bit wrap inside a stream). A duration is a
+  number with its unit, as `iris_core::duration::parse_duration` reads it: `30s`, `10m`.
+  `Options` also offers
   a synthetic AAC stream (`audio_sample_rate`): a second media section, `trackID=1`, set up
   after the video in the same session, with one frame of known bytes
   (`server::audio_frame`) every 1,024 samples, stamped early and backwards as cameras do

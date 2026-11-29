@@ -16,6 +16,22 @@ reason = "the public list a cited Chromium announcement was posted to"
 text = "/media/frigate/"
 reason = "the recording path another recorder documents, quoted in the prior-art survey"
 
+[[allowed]]
+text = "10.0.0.0/8"
+reason = "a private range of RFC 1918 that the transport-security exceptions of the Apple app name (docs/research/15-apple-clients.md §4)"
+
+[[allowed]]
+text = "172.16.0.0/12"
+reason = "a private range of RFC 1918 that the transport-security exceptions of the Apple app name (docs/research/15-apple-clients.md §4)"
+
+[[allowed]]
+text = "192.168.0.0/16"
+reason = "a private range of RFC 1918 that the transport-security exceptions of the Apple app name (docs/research/15-apple-clients.md §4)"
+
+[[allowed]]
+text = "100.64.0.0/10"
+reason = "the shared range of RFC 6598 that the transport-security exceptions of the Apple app name (docs/research/15-apple-clients.md §4)"
+
 [[waiver]]
 rule = "timeless"
 path = "STANDARDS.md"

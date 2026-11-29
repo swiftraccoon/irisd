@@ -18,7 +18,6 @@ axum = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
 getrandom = { workspace = true }
-humantime = { workspace = true }
 iris-api = { workspace = true }
 iris-catalog = { workspace = true }
 iris-core = { workspace = true }

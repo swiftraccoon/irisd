@@ -1218,6 +1218,8 @@ mod tests {
         assert_eq!(std::fs::read(&victim).unwrap(), b"original contents");
     }
 
+    // `rustix` gives `mkfifoat` on Linux and not on macOS.
+    #[cfg(target_os = "linux")]
     #[test]
     fn metadata_output_refuses_a_fifo_without_blocking() {
         let directory = tempfile::tempdir().unwrap();

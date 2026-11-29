@@ -70,6 +70,9 @@ subcommands work on recordings offline. Nothing in the record path decodes video
   `Type=notify` unit with a watchdog, and the service account; `packaging/README.md` is the
   installation guide.
 
+A duration on a command line is a number with its unit: `ns`, `us`, `ms`, `s`, `m`, `h`, or
+`d`. Several add up, as in `1h30m`. `iris_core::duration::parse_duration` reads it.
+
 ## How it is used
 
 ```sh

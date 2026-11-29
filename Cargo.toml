@@ -13,6 +13,7 @@ members = [
     "crates/iris-replay",
     "crates/iris-tls",
     "crates/iris-client",
+    "crates/iris-ffi",
     "crates/iris-transport",
     "crates/iris-gui",
     "crates/iris-tools",
@@ -42,8 +43,6 @@ futures-util = "0.3"
 getrandom = "0.4"
 hex = "0.4"
 http = "1"
-humantime = "2"
-humantime-serde = "1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 iris-api = { path = "crates/iris-api" }
@@ -84,6 +83,7 @@ tower = "0.5"
 tower-http = { version = "0.7", features = ["fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uniffi = { version = "=0.32.2", default-features = false }
 url = "2"
 
 [workspace.dependencies.tokio]

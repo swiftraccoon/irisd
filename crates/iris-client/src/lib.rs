@@ -1,7 +1,8 @@
 //! The rules a viewer of irisd applies to the origin it reaches the daemon at
 //! and to what the daemon serves, free of any toolkit. The Linux viewer builds
-//! on the crate, which is shaped for the planned iOS and macOS viewer that
-//! `docs/research/15-apple-clients.md` designs. The crate does no input or
+//! on the crate, and the iOS and macOS viewer that
+//! `docs/research/15-apple-clients.md` designs takes it through the binding
+//! crate `iris-ffi`. The crate does no input or
 //! output: a viewer keeps the bearer and carries its requests and live feeds
 //! with its transport.
 //!
@@ -32,8 +33,9 @@
 //! transport of `iris-transport`. It draws its timeline over
 //! [`timeline_model::TimelineModel`], serves the bodies of a
 //! [`playback::PlaybackSnapshot`] to its player, and sets the offsets of its
-//! live feeds from [`sound_clock::SoundClock`]. The design of the planned
-//! viewer carries its requests and live feeds through its platform.
+//! live feeds from [`sound_clock::SoundClock`]. The iOS and macOS viewer
+//! carries its requests through its platform, as its design has it carry its
+//! live feeds.
 //!
 //! # Example
 //!

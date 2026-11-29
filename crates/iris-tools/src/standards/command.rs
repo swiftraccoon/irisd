@@ -17,7 +17,7 @@ use super::finding::{Finding, Rule};
 use super::installation::{Own, Site};
 use super::layout::{self, Repo};
 use super::names::Names;
-use super::{error_texts, examples, markdown, modules, rust};
+use super::{error_texts, examples, markdown, modules, rust, swift};
 
 /// Arguments of `standards`.
 #[derive(Debug, Parser)]
@@ -196,6 +196,11 @@ fn file_findings(path: &str, text: &str, repo: &Repo, site: &Site) -> Vec<Findin
         findings.extend(markdown::check(path, text, repo));
     } else if Path::new(path).extension().is_some_and(|ext| ext == "rs") {
         findings.extend(rust::check(path, text, repo.names.as_ref()));
+    } else if Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext == "swift")
+    {
+        findings.extend(swift::check(path, text, repo.names.as_ref()));
     }
     findings
 }
@@ -531,6 +536,22 @@ mod tests {
                 ("notes.md".to_owned(), Rule::Installation),
             ]
         );
+    }
+
+    #[test]
+    fn a_swift_file_of_the_tree_is_checked_against_the_names_of_its_swift() {
+        let dir = repository();
+        let root = dir.path();
+        fs::create_dir_all(root.join("apple")).unwrap();
+        fs::write(root.join("apple/a.swift"), "func probe() {}\n").unwrap();
+        let comments = "/// Calls `probe()` once.\n/// Calls `gone_call()` once.\n";
+        fs::write(root.join("apple/b.swift"), comments).unwrap();
+        let found: Vec<(String, usize, Rule)> = tree(root)
+            .unwrap()
+            .into_iter()
+            .map(|finding| (finding.path, finding.line, finding.rule))
+            .collect();
+        assert_eq!(found, [("apple/b.swift".to_owned(), 2, Rule::UnknownName)]);
     }
 
     #[test]

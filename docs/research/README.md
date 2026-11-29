@@ -1,7 +1,8 @@
 # irisd design decisions and research
 
 The phase-0 research (2026-10-31) and the decisions taken since, for a Linux H.265 NVR daemon
-whose record path never decodes, with a Linux GUI and a planned iOS and macOS app (08, phase 4).
+whose record path never decodes, with a Linux GUI and an iOS and macOS app (08, phase 4). The
+first part of that app is built (15 §11).
 Inputs: a hands-on probe of the first camera (01), five source-level research threads
 (appendices A–E), and the measurements in 01. Everything below is either measured, read
 from primary sources (specs, source code, crates.io), or marked as an open question.
@@ -25,7 +26,7 @@ from primary sources (specs, source code, crates.io), or marked as an open quest
 | Discovery | WS-Discovery and ONVIF stream lookup run in the daemon for the Add camera form, root token only, bounded and sanitised, every camera-advertised URL moved onto the operator's host | 05 §5 |
 | HTTP | HTTP/1.1 only for the API; HTTP/2 and HTTP/3 stay out (a LAN API with few clients gains nothing that offsets the attack surface) | 07 §5 |
 | Camera policy | Operators supply H.265 video with smart codec off, GOP ≤ 2× fps, CBR, and NTP; the third stream serves as the secondary stream on a camera whose sub stream stops beside a second session (01 §5b, 11) | 05 §4 |
-| Planned Apple clients | one SwiftUI app for iOS and macOS over the Rust library crate `iris-client`, which the Linux viewer uses. Live: a sample-buffer renderer over WebSocket. Playback: `AVPlayer` + HLS, with the playlists handed over by a resource loader | 15 §4, 06 §2 |
+| Apple clients | one SwiftUI app for iOS and macOS over the Rust library crate `iris-client`, which the Linux viewer uses. Built: the binding `iris-ffi` and, under `apple/`, an app that connects to a daemon and shows its cameras live, in a grid and one at a time with its sound, through sample-buffer renderers over WebSocket. It plays recordings through `AVPlayer` and HLS, with the playlists handed over by a resource loader | 15 §4, 15 §11, 06 §2 |
 | Linux GUI | gtk4-rs + gstreamer-rs (`gst-plugin-gtk4` as a crate), `vah265dec`/`nvh265dec` | 06 §3 |
 | Soak timing | a soak window runs while the change rate is low; a ready build with features awaiting hardware checks closes an open window early, as the third window (25.2 h) was | 11 (Soak, third window) |
 
@@ -66,9 +67,9 @@ from primary sources (specs, source code, crates.io), or marked as an open quest
     serving it with the picture: playlists, export, and the live view.
 11. `14-drift.md` — the clocks a recording rests on, every pair that can part, the measure
     that shows each parting, and the checks against a clock fault of known size.
-12. `15-apple-clients.md` — the planned iOS and macOS viewer: what Apple's decoders and players did
+12. `15-apple-clients.md` — the iOS and macOS viewer: what Apple's decoders and players did
     with the daemon's output on macOS 27, the library crate `iris-client` that the Linux viewer
-    uses, and what stays unverified.
+    uses, and what stays unverified. It records the binding and the app that are built.
 13. `../design/phase2-interfaces.md` — the crate contracts the daemon is built on.
 14. `appendix/` — research notes with citations as written on 2026-10-31 (A prior art, B storage,
     C clients, D camera integration, E language/runtime); each notes a later edit under its title.

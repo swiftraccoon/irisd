@@ -19,6 +19,7 @@ use iris_catalog::{
     CatalogHandle, CatalogRootExpectation, CatalogRootRegistry, OPEN_SEGMENT_GRACE,
 };
 use iris_core::config::{CameraConfig, Config, StorageConfig};
+use iris_core::duration::parse_duration;
 use iris_core::event::{Event, EventSource};
 use iris_core::id::{CameraId, StreamKey, StreamKind};
 use iris_core::metrics::{HistogramSnapshot, Peak};
@@ -114,7 +115,7 @@ pub struct Args {
     /// Log statistics this often.
     #[arg(
         long,
-        value_parser = humantime::parse_duration,
+        value_parser = parse_duration,
         default_value = "60s",
         value_name = "DURATION"
     )]
@@ -122,7 +123,7 @@ pub struct Args {
     /// Check every stream's newest sealed file once per this long.
     #[arg(
         long,
-        value_parser = humantime::parse_duration,
+        value_parser = parse_duration,
         default_value = "24h",
         value_name = "DURATION"
     )]

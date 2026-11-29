@@ -7,8 +7,9 @@ protocol with its reconnect policy and byte budget, the live decoder, and the ru
 sound against picture.
 
 The Linux viewer (`crates/iris-gui`) uses the crate, with its transport in
-`crates/iris-transport`. The crate is shaped for the planned iOS and macOS viewer that
-`docs/research/15-apple-clients.md` designs. It does no input or output: each function takes
+`crates/iris-transport`. The iOS and macOS viewer that `docs/research/15-apple-clients.md`
+designs takes the crate through the binding `crates/iris-ffi`, and the crate is shaped for
+it. It does no input or output: each function takes
 what its caller was given or fetched and returns a value or a refusal. A viewer keeps its
 transport and its bearer, and the crate depends on no toolkit and builds no C code.
 
@@ -78,8 +79,8 @@ the example that shows its use.
     opens and `push` with each message. A sink that cannot take a message refuses it with a
     `SinkError`.
   - `LiveDecoder` — the feed read message by message, for a viewer that hands each sample to a
-    decoder. `docs/research/15-apple-clients.md` §4 designs the planned iOS and macOS viewer
-    that way. `decode(message)` gives a `LiveItem`: the `Config` of an init segment, an
+    decoder. `docs/research/15-apple-clients.md` §4 designs the live view of the iOS and macOS
+    viewer that way. `decode(message)` gives a `LiveItem`: the `Config` of an init segment, an
     `iris_mp4::decoder_config::DecoderConfig`, or the one `Sample` of a fragment, a `LiveSample`
     placed in the message by its offset and length. The Linux viewer pushes its messages into
     GStreamer's demuxer and does not use the decoder.
@@ -87,7 +88,8 @@ the example that shows its use.
     with `Next`, and `FeedEvent` is what a feed tells its view.
   - `LiveBudget` — the bound on the live payload bytes alive in a viewer at once, across all
     its sinks. `reserve(bytes)` gives a `Reservation`, which returns its bytes when dropped.
-  - `LiveError` — each refusal of the framing and of the decoder.
+  - `LiveError` — each refusal of the framing and of the decoder. `ends_session()` says
+    whether a viewer ends the session on it or drops the fragment and reads on.
 - `sound_clock` — `SoundClock`, the placement of one camera's picture and sound on one clock
   (`docs/research/13-audio.md` §10.4). `fragment(feed, media, running)` notes a fragment of
   either `Medium` and returns a `Placement` when offsets are to be put in force: the offset of

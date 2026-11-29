@@ -1,8 +1,8 @@
 //! Sound against picture in a live view: the rule that plays a camera's
 //! audio feed and its picture against one clock
 //! (`docs/research/13-audio.md` §10.4). The Linux viewer places its feeds by
-//! the rule, and `docs/research/15-apple-clients.md` §4 has the planned iOS
-//! and macOS viewer do the same.
+//! the rule, and `docs/research/15-apple-clients.md` §4 has the iOS and macOS
+//! viewer do the same.
 //!
 //! Audio frames reach a viewer in bursts, so sound played as it arrives
 //! stutters, and a picture shown the instant it is decoded would lead its
@@ -106,7 +106,8 @@ impl Medium {
 /// started, so the feed's running time counts from that fragment's media
 /// time. A frame then plays at its media time, less that first fragment's,
 /// plus its feed's offset, on the clock the running times were read from.
-/// The example of the [module](self) checks two.
+/// A viewer sets each offset that is given, and a feed whose offset is `None`
+/// keeps the one it has. The example of the [module](self) checks two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Placement {
     /// The running-time offset the picture's frames play at, in nanoseconds;
@@ -200,8 +201,11 @@ impl SoundClock {
 
     /// Starts `feed` over, as after its reconnection: its next fragment
     /// places it anew, since its demuxer starts a segment there, and its
-    /// estimate starts again. The mapping stays in force. The example of the
-    /// [module](self) restarts the sound.
+    /// estimate starts again. The mapping stays in force. A viewer calls this
+    /// before it hands over the first fragment of the feed's next stream.
+    /// Otherwise that stream's media times are placed against the first
+    /// fragment of the stream before it. The example of the [module](self)
+    /// restarts the sound.
     pub fn restart(&mut self, feed: Medium) {
         self.anchors.restart(feed);
     }

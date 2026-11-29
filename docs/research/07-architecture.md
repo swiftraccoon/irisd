@@ -47,11 +47,13 @@ irisd/
                              # clocks, recover, HLS, and serve commands
     iris-tls/                # shared TLS client trust: platform roots plus an optional CA file
     iris-replay/             # bounded RTSP replay and synthetic-camera server
-    iris-client/             # a viewer's rules, used by the Linux viewer and shaped for the
-                             # planned Apple viewer: API origin, requests and answer checks,
+    iris-client/             # a viewer's rules, used by the Linux viewer and, through
+                             # iris-ffi, by the Apple viewer: API origin, requests and answer checks,
                              # answer types and validators, VOD playlist rules, timeline model,
                              # playback selection, live media time, sound placement, live
                              # protocol, reconnect policy, byte budget, and live decoder
+    iris-ffi/                # the Apple viewer's binding: the part of iris-client its Swift
+                             # calls, exported through UniFFI
     iris-transport/          # the Linux viewer's transport: the requests of iris-client over
                              # reqwest and tungstenite, export download, and live feed loop
     iris-gui/                # GTK/GStreamer live, playback, thumbnails, and export client

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::finding::{Finding, Rule};
 use super::rust::{self, Class};
-use super::{prose, text};
+use super::{prose, swift, text};
 
 /// What the tree holds that a name in prose is checked against.
 #[derive(Debug, Default)]
@@ -68,6 +68,14 @@ impl Names {
                             after_keyword = DECLARING.contains(&name);
                             add(&mut names.held, name);
                         }
+                        Class::Literal => add(&mut names.data, name),
+                        Class::Comment | Class::Doc => {}
+                    }
+                }
+            } else if extension == Some("swift") {
+                for (class, name) in classed_identifiers(text, &swift::classify(text)) {
+                    match class {
+                        Class::Code => add(&mut names.held, name),
                         Class::Literal => add(&mut names.data, name),
                         Class::Comment | Class::Doc => {}
                     }
@@ -543,6 +551,13 @@ mod tests {
     fn a_type_name_in_a_file_of_configuration_passes() {
         let tree = Names::of([("packaging/a.service", "WatchdogSec=10\n")], &[]);
         let found = findings("a.md", &numbered("`WatchdogSec`"), &tree, Shapes::All);
+        assert_eq!(found, []);
+    }
+
+    #[test]
+    fn a_type_name_in_a_string_of_swift_passes() {
+        let tree = Names::of([("apple/a.swift", "let a = \"Encoder\"\n")], &[]);
+        let found = findings("a.md", &numbered("`Encoder`"), &tree, Shapes::All);
         assert_eq!(found, []);
     }
 

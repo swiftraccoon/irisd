@@ -44,6 +44,7 @@ Where the sources conflict, the order of precedence is:
 | MSRV | `cargo +1.92.0 test --workspace --locked` (`rust-version` in `Cargo.toml`) | CI |
 | Reference pack | `just references-check` (the snapshots match `manifest.json`; the maintenance tool's tests) | CI |
 | Viewer display tests | `just display-test` (the `#[ignore]`d tests of `iris-gui` that need a display, an H.264 encoder, or GStreamer's plugins, on a virtual display) | after any change to `iris-gui` |
+| Apple viewer | `just apple-check` (on a Mac: the binding packaged, `swift format lint --strict` over the hand-written Swift, the tests of the Swift package, and the signed builds of the app) | after any change to `apple/` or `crates/iris-ffi` |
 | Before a push | `just ci`: every row above that CI runs, and `just ext4-test` (the tests with their temporary files on ext4, as a CI runner has them) | required |
 | Mutation testing | `just mutants FILE...` (cargo-mutants on a copy of the committed tree; a surviving mutant is logic no test pins down) | on demand, for format, timing, and parsing code |
 
@@ -80,9 +81,14 @@ there the phrases that `crates/iris-tools/src/standards/prose.rs` bars, which a 
 read twice, `the core` for `iris-client`, and a possessive on a code span. It refuses a code
 span there that has the shape of a path, a call, or a type name and names what no code of the
 tree holds outside its comments and literals. Research and design documents name the types of
-other systems throughout, and there it checks only paths and calls. In
-the tree: each crate's `README.md`, `AGENTS.md`, crate documentation, and line in the layout
-of `AGENTS.md`; each fuzz target's `[[bin]]` and `fuzz/README.md` row. In each library crate
+other systems throughout, and there it checks only paths and calls. In Swift it reads the
+comments under the rules of sentence length, barred phrases, `the core`, and possessives, and
+the documentation comments under the rules of timeless words and narration too. A code span
+there is checked when it has the shape of a path or a call, and the names of the tree's Swift
+code count as names the tree holds. It refuses a function under `@Test` whose name joins two
+behaviours with `And`. The width of a Swift line is left to `swift format`. In the tree: each
+crate's `README.md`, `AGENTS.md`, crate documentation, and line in the layout of `AGENTS.md`;
+each fuzz target's `[[bin]]` and `fuzz/README.md` row. In each library crate
 it refuses a public module or item that a user can name and whose rustdoc holds neither an
 example nor a sentence that says *example* and links one (C-EXAMPLE). A constant or a static
 needs none. In every crate it refuses an error text, in an `#[error(...)]` attribute, whose longest
@@ -192,7 +198,9 @@ in place of a fact.
 - `unsafe` is forbidden. If a need appears, it goes in its own crate with a `SAFETY:`
   comment and a benchmark that justifies it. The one such need, a `setsockopt` call, sits in
   the vendored retina beside the published crate's own two `unsafe` blocks
-  (`third_party/README.md`).
+  (`third_party/README.md`). `iris-ffi` compiles the scaffolding that the macros of UniFFI write,
+  which holds `unsafe`. The lint does not read code that a macro of another crate writes, and
+  the crate holds no hand-written `unsafe`.
 - Release profile: `panic = "abort"`, `lto = "fat"`, `codegen-units = 1`.
 - Parsers that face the network (RTSP, SDP, RTP, NAL headers, MP4 boxes, multipart event
   feeds, SOAP) never panic on input, bound every allocation by a declared maximum, and have a
@@ -243,7 +251,7 @@ in place of a fact.
   differences only from unpublished alpha history do not use them. Types: `feat`, `fix`,
   `docs`, `refactor`, `perf`, `test`, `build`, `ci`, `style`, `chore`, `revert`. Scopes are
   crate names without the `iris-` prefix (`ingest`, `store`, `api`, `gui`, `client`,
-  `transport`, `replay`, `mp4`, `catalog`, `events`, `core`, `h265`, `tls`, `tools`), `irisd`
+  `ffi`, `transport`, `replay`, `mp4`, `catalog`, `events`, `core`, `h265`, `tls`, `tools`), `irisd`
   for the binary crate, or an area (`docs`, `ci`, `soak`).
 - Keep each commit coherent; split independent changes. Commits are created through the
   GitHub API (`gh api graphql`, `createCommitOnBranch`) so GitHub signs them.

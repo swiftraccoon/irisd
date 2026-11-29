@@ -1,0 +1,99 @@
+# AGENTS.md — iris-ffi
+
+Scope: this crate only. Read the root `AGENTS.md` first, then
+`docs/research/15-apple-clients.md` §3.7 and §4. The crate is the one place where code that
+UniFFI generates is compiled. Keep it a thin adapter over `iris-client`.
+
+## Invariants
+
+- No hand-written `unsafe`, and no rule of a viewer: a rule belongs in `iris-client`, where
+  the Linux viewer uses it too.
+- Export the check of a call, never its validator.
+- Fix a shape in `iris-client` when it is wrong for Rust. Adapt it here when it is only
+  foreign to UniFFI, in the change that brings the Swift that first calls it.
+- Every exported enum is exhaustive. An enum of `iris-client` marked `#[non_exhaustive]`
+  crosses through an enum declared here, converted by a `match` with an arm for any later
+  variant.
+- No exported name collides with a type of Foundation, SwiftUI, AVFoundation, or the
+  Objective-C runtime. An enum named `Method` does (`docs/research/15-apple-clients.md` §3.7).
+- No function takes the bearer, and no record holds it: a generated Swift struct prints every
+  field.
+- A type that Swift can build with a refused value crosses only into a function that returns
+  `Result<_, ClientError>`, and its lift fails with a `ClientError`. UniFFI returns that as the
+  error of the call. Anywhere else the generated Swift calls with `try!`, and a failed lift
+  ends the app. The camera id has no such lift, because no export takes one. The first export
+  that takes a camera id from Swift gives it one. The event id has such a lift
+  (`src/events.rs`).
+- `uniffi` stays pinned to one release (`=0.32.2` in the root `Cargo.toml`). A change of the
+  release changes the generator with the library, since the binary `uniffi-bindgen-swift` is
+  built from this crate.
+- UniFFI refuses `usize`, `i128`, a tuple, `impl Iterator`, and `Option<&[u8]>` in an export
+  at compile time. `&[u8]` crosses without a copy in argument position alone.
+
+## Where things are
+
+- `src/lib.rs` — the crate documentation with the shared example, and `setup_scaffolding!`.
+- `src/error.rs` — `ClientError` and the text it carries.
+- `src/origin.rs` — `ApiOrigin` over the origin of `iris-client`, and the requests it builds.
+- `src/request.rs` — `HttpRequest` over the request of `iris-client`, the declaration that
+  exports `BodyRead`, and `AnswerHead`, the head of an answer.
+- `src/camera.rs` — the declarations that export `Camera` and its id.
+- `src/stream.rs` — the declaration that exports `StreamKind`.
+- `src/live.rs` — `LiveDecoder` over the live decoder of `iris-client`, with what it gives
+  and what it refuses, and the limit of a message.
+- `src/reconnect.rs` — `Reconnect` over the reconnect policy of `iris-client`.
+- `src/sound.rs` — `SoundClock` over the sound clock of `iris-client`, and the declarations
+  that export what it takes and gives.
+- `src/window.rs` — `TimeWindow` over the window of `iris-client`, and the declaration that
+  lets a wall-clock time cross as its microseconds.
+- `src/segments.rs` — the request and the check of the spans a stream recorded, and the
+  declaration that exports `Segment`.
+- `src/events.rs` — the request and the check of a page of events, the declarations that
+  export an event, its kind, and its id, and the label of a kind.
+- `src/playback.rs` — the request and the check of a VOD playlist, `VodPlaylist` over the
+  checked playlist, and `PlaybackSelection` over the bodies a player is handed.
+- `src/timeline.rs` — `Timeline` over the timeline model of `iris-client`, and the
+  declaration that exports the extent of a span.
+- `src/bin/uniffi-bindgen-swift.rs` — the Swift generator, behind the feature `bindgen`.
+- `uniffi.toml` — the generator's settings: the fields of a generated record are immutable.
+
+## How to verify a change
+
+```sh
+cargo fmt -p iris-ffi -- --check
+cargo clippy --locked -p iris-ffi --all-targets -- -D warnings
+cargo clippy --locked -p iris-ffi --all-targets --features bindgen -- -D warnings
+cargo test --locked -p iris-ffi
+RUSTDOCFLAGS="-D warnings" cargo doc --locked -p iris-ffi --no-deps
+just standards
+```
+
+On a Mac, `just apple-check` packages the binding and runs the Swift tests of
+`apple/IrisKit/Tests/IrisFFITests/`, which call each export through the generated Swift. An
+export gains its Swift test there in the change that adds it.
+
+`just mutants` on the source files a change touches runs on the Linux host. The Apple build
+holds only what this command lists, and it prints no networking, TLS, or C crate:
+
+```sh
+cargo tree --locked -p iris-ffi -e normal,build --target aarch64-apple-ios --prefix none
+```
+
+## Pitfalls
+
+- `thiserror` and `uniffi` each have a derive named `Error`. `error.rs` imports each under
+  another name and derives both bare.
+- A derive or an attribute of UniFFI on an item expands to `unsafe` code. The lint
+  `unsafe_code = "forbid"` passes it and still refuses an `unsafe` block written here.
+- An argument that UniFFI lifts by value draws `clippy::needless_pass_by_value`. It takes an
+  `expect` with that reason.
+- `#[uniffi::remote(Enum)]` on a declaration exports a type of `iris-client` and emits no type.
+  The declaration repeats every variant and field, so one that `iris-client` adds or renames
+  stops the build here.
+- A wrapper exports an accessor when Swift calls it. `HttpRequest` exports no body, because no
+  request the binding hands out has one.
+
+## Related documents
+
+- `docs/research/15-apple-clients.md` §3.5, §3.7, §4, §11.
+- Depends on `iris-client`. Nothing in the workspace depends on this crate.

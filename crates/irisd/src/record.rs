@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use clap::Args as ClapArgs;
 use iris_core::config::{CameraConfig, Config};
+use iris_core::duration::parse_duration;
 use iris_core::id::{CameraId, StreamKey, StreamKind};
 use iris_ingest::{FragmentSink, IngestOptions, SinkError, StreamSource, StreamStats, run_stream};
 use iris_mp4::fragment::Fragment;
@@ -52,7 +53,7 @@ pub struct Args {
     #[arg(long, value_name = "PATH")]
     root: PathBuf,
     /// Stop after this long (for example `10m`); otherwise run until Ctrl-C.
-    #[arg(long, value_parser = humantime::parse_duration, value_name = "DURATION")]
+    #[arg(long, value_parser = parse_duration, value_name = "DURATION")]
     duration: Option<Duration>,
     /// Which streams to record, comma separated.
     #[arg(long, value_delimiter = ',', default_value = "main,sub")]
@@ -64,7 +65,7 @@ pub struct Args {
     /// Log statistics this often.
     #[arg(
         long,
-        value_parser = humantime::parse_duration,
+        value_parser = parse_duration,
         default_value = "10s",
         value_name = "DURATION"
     )]

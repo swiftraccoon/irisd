@@ -98,11 +98,12 @@ impl LiveSample {
 
     /// The wall-clock time the fragment's `prft` box gives the sample, by the
     /// daemon's clock; none for a fragment without the box. It need not rise
-    /// from one sample to the next: frames received together can carry times
-    /// up to a microsecond apart in either order
-    /// (`docs/research/15-apple-clients.md` §3.6), so a viewer orders and
-    /// times frames by [`decode_time`](LiveSample::decode_time). The example
-    /// on [`LiveDecoder`] reads it.
+    /// from one sample to the next. Frames received together were seen to
+    /// carry times a microsecond apart in either order
+    /// (`docs/research/15-apple-clients.md` §3.6). That is an observation and
+    /// no bound: the daemon's clock can step. So a viewer orders and times
+    /// frames by [`decode_time`](LiveSample::decode_time), and reads this as
+    /// a label. The example on [`LiveDecoder`] reads it.
     #[must_use]
     pub fn wall(&self) -> Option<WallUs> {
         self.wall
@@ -143,7 +144,8 @@ pub enum LiveItem {
 /// and reads on. It ends the session on [`LiveError::Config`] and
 /// `NoConfig`, as on a message whose framing it refuses, since the next
 /// session opens with an init segment. [`LiveDecoder::decode`] says this of
-/// each refusal. Nothing here panics on a message, and a sample it gives lies
+/// each refusal, and [`LiveError::ends_session`] decides it for a viewer.
+/// Nothing here panics on a message, and a sample it gives lies
 /// inside its message whatever the message holds; the fuzz target
 /// `live_sample` checks both.
 ///

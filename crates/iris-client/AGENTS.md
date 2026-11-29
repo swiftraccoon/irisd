@@ -1,8 +1,8 @@
 # AGENTS.md — iris-client
 
 Scope: this crate only. Read the root `AGENTS.md` first. The Linux viewer uses this crate, and
-the crate is shaped for the planned iOS and macOS viewer that
-`docs/research/15-apple-clients.md` designs. It does no input or output and depends on no
+the iOS and macOS viewer that `docs/research/15-apple-clients.md` designs takes it through
+`crates/iris-ffi`. It does no input or output and depends on no
 toolkit; keep it that way. This crate builds what a viewer sends; the viewer fetches; this crate
 decides what the viewer may do with what it fetched. The Linux viewer fetches through
 `crates/iris-transport`.
@@ -85,7 +85,7 @@ These rules say what a change must keep and what else it moves.
   (`docs/research/15-apple-clients.md` §3.5).
 - `origin::PlainHttp` decides where an `http` origin may be. `LoopbackOnly` is the Linux
   viewer's default and `Anywhere` its `--allow-insecure-http`. `PrivateAddresses` admits the
-  ranges that `docs/research/15-apple-clients.md` §4 gives the planned viewer. Widening a policy
+  ranges that `docs/research/15-apple-clients.md` §4 gives the Apple viewer. Widening a policy
   sends a bearer and video unencrypted to more hosts.
 - The tests of `PlainHttp` (`src/origin.rs`) name addresses in the ranges of RFC 1918 and
   RFC 6598, which root `AGENTS.md` rule 9 keeps out of committed files otherwise. The policy
@@ -119,10 +119,10 @@ These rules say what a change must keep and what else it moves.
   fragment. `one_sample` takes `offset` as `1 + payload_offset`, `len` from `sample_sizes`,
   `duration` from `sample_durations`, and `is_sync` from `starts_with_sync`. The test
   `a_sync_fragment_gives_one_sample_at_its_place_in_the_message` is the authority on the offset.
-- The design of `docs/research/15-apple-clients.md` §4 has the planned Swift caller build its
-  sample buffer from the rustdoc of `LiveSample`. That rustdoc states four-byte NAL lengths, raw
-  AAC frames, the decode time as the presentation time, and a wall time that is a label and not
-  an order. Keep it true to the daemon's writer.
+- The design of `docs/research/15-apple-clients.md` §4 has a Swift caller, which is not built,
+  build its sample buffer from the rustdoc of `LiveSample`. That rustdoc states four-byte NAL
+  lengths, raw AAC frames, the decode time as the presentation time, and a wall time that is a
+  label and not an order. Keep it true to the daemon's writer.
 - The docs of `LiveDecoder::decode`, of each `LiveError` variant, and of `src/live.rs` each say
   which refusals a viewer drops and which end the session. A change of one changes the three.
 - `live::Reconnect` is the policy of the transport's feed loop

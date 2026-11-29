@@ -24,6 +24,7 @@ mod modules;
 mod names;
 mod prose;
 mod rust;
+mod swift;
 mod text;
 
 pub use command::{Args, check_publication, run};

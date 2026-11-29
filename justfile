@@ -68,8 +68,12 @@ fmt-check:
 clippy:
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
+# The second command builds the binding alone, as the Apple build does. A feature that another
+# crate of the workspace turns on for a shared dependency is then absent, so the tests run with
+# the features of the Apple build.
 test:
     cargo test --workspace --locked
+    cargo test -p iris-ffi --locked
 
 # rustdoc resolves a link to another crate of the workspace only when that
 # crate's directory is in the output directory as rendering starts. Cargo
@@ -148,6 +152,55 @@ cross-test:
 # CC_aarch64_unknown_linux_gnu; CFLAGS_aarch64_unknown_linux_gnu may add a --sysroot.
 cross-check target="aarch64-unknown-linux-gnu":
     cargo clippy --workspace --exclude iris-gui --all-targets --locked --target {{target}} -- -D warnings
+
+# On a Mac with Xcode and the five Apple targets of rustup: the static libraries of iris-ffi
+# for iOS, the iOS simulator, and macOS, the Swift UniFFI generates from them, and the
+# XCFramework, under apple/IrisKit/Generated/. The binding builds alone, in a target directory
+# named for the deployment targets, which cargo does not track.
+# Build the Apple viewer's binding and package it.
+apple-ffi:
+    cargo run --quiet --locked -p iris-tools -- apple ffi
+
+# On a Mac: the binding packaged as `apple-ffi` does, the format of the hand-written Swift,
+# the tests of the Swift package on macOS, and the app built for macOS, the iOS simulator, and
+# iOS, signed with the team of apple/Signing.local.xcconfig. Run after any change to apple/
+# or crates/iris-ffi; `just check` leaves these out.
+# Check the Apple viewer.
+apple-check:
+    cargo run --quiet --locked -p iris-tools -- apple check
+
+# When apple/Signing.local.xcconfig is absent, writes it: automatic signing with the team of
+# this Mac's Apple Development identity, read from its certificate, and a bundle identifier of
+# a fixed prefix and a random suffix, which names no one. Git ignores the file. The tool prints
+# neither value, and stops when the certificates name more than one team.
+# Write the Apple viewer's signing settings.
+apple-signing:
+    cargo run --quiet --locked -p iris-tools -- apple signing
+
+# Builds the signed iOS app for the one paired physical iPhone, installs it with devicectl,
+# and launches it. IRIS_DEVICE, or a line `IRIS_DEVICE = <udid>` in
+# apple/Signing.local.xcconfig, names the device when more than one iPhone is paired. The tool
+# prints no device identifier. When IRISD_API and IRISD_TOKEN name a daemon, in the shell or in
+# the ignored .env, the tool hands both to the app, which then connects with nothing typed.
+# Install the Apple viewer on the paired iPhone and launch it.
+apple-device:
+    cargo run --quiet --locked -p iris-tools -- apple device
+
+# Builds the signed app for this Mac and opens it. When IRISD_API and IRISD_TOKEN name a
+# daemon, in the shell or in the ignored .env, the tool hands both to the app first, which then
+# connects with nothing typed. The tool prints neither value.
+# Open the Apple viewer on this Mac.
+apple-mac:
+    cargo run --quiet --locked -p iris-tools -- apple mac
+
+# On a Mac: fetches the camera list from a running daemon with the bearer and passes it
+# through the check of iris-client, reads a live feed of its first camera through the live
+# decoder, and fetches the recording of a window through its checks. IRISD_API names the
+# origin of the daemon and IRISD_TOKEN its bearer, both exported in the shell
+# (`read -rs IRISD_TOKEN && export IRISD_TOKEN`); neither is printed.
+# Check the Apple viewer's camera list, a live feed, and a recording against a running daemon.
+apple-live:
+    cargo run --quiet --locked -p iris-tools -- apple live
 
 # Release build of the daemon.
 build:

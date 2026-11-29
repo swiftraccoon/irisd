@@ -1,0 +1,5 @@
+// The app is signed with the team of the builder, for macOS as for iOS. The signing style, the
+// team, and the bundle identifier come from the file beside this one that git ignores, which
+// `just apple-signing` writes (README.md). The builds of `just apple-check` stop when that
+// file is absent.
+#include? "Signing.local.xcconfig"

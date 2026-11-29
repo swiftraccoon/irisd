@@ -65,6 +65,10 @@ network drop-in. `irisd inspect FILE.mp4` lists a recording's fragments and timi
 `irisd recover` seals files left open by a crash; `irisd hls` and `irisd serve` exercise the
 playlist and API paths without the daemon.
 
+The iOS and macOS viewer builds on a Mac with Xcode, outside `just check`: `apple/README.md`
+gives its requirements and its recipes. The app connects to a daemon and shows its cameras
+live, in a grid and one at a time with its sound, and plays their recordings under a timeline.
+
 Benchmarks and fault injection need no hardware:
 
     cargo build --release -p irisd -p iris-replay -p iris-tools

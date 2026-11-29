@@ -13,8 +13,8 @@ Scope: this crate only. Read the root `AGENTS.md` first.
   feed format is an API change (`crates/iris-api`, `docs/research/07-architecture.md §5`), not a
   viewer change.
 - The focused view's sound and picture are placed by `iris_client::sound_clock::SoundClock`, the
-  rule of `docs/research/13-audio.md` §10.4. `docs/research/15-apple-clients.md` §4 has the planned
-  iOS and macOS viewer place its live sound by the same rule. `sound::Pairing` hands the clock each
+  rule of `docs/research/13-audio.md` §10.4. `docs/research/15-apple-clients.md` §4 has the iOS
+  and macOS viewer place its live sound by the same rule. `sound::Pairing` hands the clock each
   fragment's media time with the pipeline's running time. It sets the offsets the clock returns on
   the pads after the demuxers, when the clock returns them and as they are. A change of the rule
   belongs in `crates/iris-client/src/sound_clock.rs` and its tests, not here.

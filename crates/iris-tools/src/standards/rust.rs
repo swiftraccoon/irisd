@@ -31,7 +31,7 @@ pub enum Class {
 }
 
 /// The end of the block comment that opens at `at`; block comments nest.
-fn block_comment_end(bytes: &[u8], at: usize) -> usize {
+pub fn block_comment_end(bytes: &[u8], at: usize) -> usize {
     let mut depth = 0_usize;
     let mut at = at;
     while at < bytes.len() {
@@ -345,7 +345,7 @@ fn signatures(code: &str) -> Vec<(usize, Rule, String)> {
 /// The blocks of prose of rustdoc: runs of documentation lines without their
 /// markers, parted at a blank line and at a code fence, without what a fence
 /// holds.
-fn doc_blocks(docs: &str) -> Vec<Vec<(usize, &str)>> {
+pub fn doc_blocks(docs: &str) -> Vec<Vec<(usize, &str)>> {
     let mut blocks: Vec<Vec<(usize, &str)>> = vec![Vec::new()];
     let mut fenced = false;
     for (index, line) in docs.lines().enumerate() {
@@ -371,7 +371,7 @@ fn doc_blocks(docs: &str) -> Vec<Vec<(usize, &str)>> {
 /// is a run of lines that hold only such a comment, without its markers. A
 /// blank comment line and a code fence part blocks, and what a fence holds is
 /// left out. A comment that follows code on its line is a block by itself.
-fn comment_blocks<'a>(source: &'a str, classes: &[Class]) -> Vec<Vec<(usize, &'a str)>> {
+pub fn comment_blocks<'a>(source: &'a str, classes: &[Class]) -> Vec<Vec<(usize, &'a str)>> {
     let mut blocks: Vec<Vec<(usize, &str)>> = vec![Vec::new()];
     let mut fenced = false;
     let mut offset = 0;
@@ -501,7 +501,7 @@ fn example_headings(blocks: &[Vec<(usize, &str)>]) -> Vec<(usize, String)> {
 }
 
 /// The offset of the first whole word `term` in `text`.
-fn first_word(text: &str, term: &str) -> Option<usize> {
+pub fn first_word(text: &str, term: &str) -> Option<usize> {
     let bytes = text.as_bytes();
     let word = |at: usize| {
         bytes
@@ -777,7 +777,7 @@ fn test_names(code: &str, attributes: &[(usize, usize)], starts: &[usize]) -> Ve
 }
 
 /// The timeless words and the narration in rustdoc, outside its code.
-fn wording(blocks: &[Vec<(usize, &str)>]) -> Vec<(usize, Rule, String)> {
+pub fn wording(blocks: &[Vec<(usize, &str)>]) -> Vec<(usize, Rule, String)> {
     let mut found = Vec::new();
     for block in blocks {
         for (line, term) in prose::timeless(block) {

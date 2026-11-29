@@ -19,6 +19,9 @@ reading a TOML file.
   the ONVIF timestamp parsers share, the inverse of the conversion `WallUs` formats with.
 - `time::MediaTicks` and `time::TIMESCALE` — 90 kHz media time, the scale of every
   recording.
+- `duration::parse_duration` — a length of time as a command line takes one: a number with
+  its unit, `ns`, `us`, `ms`, `s`, `m`, `h`, or `d`, or several that add up, as in `1h30m`.
+  A refusal is an `InvalidDuration` with the text to show.
 - `event::Event` with `EventSource`, `EventKind`, and `EventState` — one normalised camera
   event, placed on the NVR clock; `Event::bounded` limits camera-controlled strings on UTF-8
   boundaries. The source and state enums share one spelling across serde, `Display`, and

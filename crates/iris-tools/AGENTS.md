@@ -80,6 +80,33 @@ over them.
   read it builds, once a run, the names of the tree's code that `unknown-name` checks prose
   against, and the module tree of each crate that `missing-example` and
   `unasserted-error-text` read.
+- `apple ffi` removes nothing but `apple/IrisKit/Generated/` and the directory `package` in
+  its target directory, and only after every library is built. It sets the deployment targets
+  and the target directory on each child and not on itself. Each decision is a function with
+  a test for each behaviour, and `tests/apple.rs` runs each step as a process with one script
+  in place of cargo, `lipo`, `xcodebuild`, and `swift`. A build step of the Apple viewer is a
+  subcommand here and a `just` recipe of one line, never a shell script in the tree.
+- `apple signing` prints neither the team nor the bundle identifier, in a message or in an
+  error, and passes on no output of a child that holds a certificate's subject. It never
+  writes over a signing file that is there. Its tests use the team `SENTINEL10` and assert
+  that no captured text holds it.
+- `apple device` prints no device identifier and no bundle identifier, in a message or in an
+  error. It removes the list of devices that `devicectl` writes once it is read. A device
+  named to it goes into the destination of a build, so it takes letters, digits, and hyphens
+  alone. Its tests name devices `DEVICE-1` and the like, never a real one.
+- `apple live` puts neither the origin nor the bearer in an argument, a message, or a file: it
+  asks whether each variable is set, and the suite inherits both. Its tests use the bearer
+  `sentinel-token` and an origin of a documentation range, and assert that no captured text
+  holds either.
+- A step that compiles Swift runs its command through `finish_without_warnings` of
+  `src/apple.rs`: the tests of the package, each build of the app, and the live check. A line
+  that holds `warning:` fails the step. A clean build prints none, and a warning of the
+  compiler is a fault of the Swift tree that neither `swift test` nor `xcodebuild` fails on.
+- The handoff of `src/apple/handoff.rs` is the one place the `apple` steps read a bearer. The
+  type that holds it has no `Debug`. The bearer goes into a file of mode 0600 and nowhere else: no
+  argument, no message, no error. A step removes the copy it made for `devicectl`, whether
+  the copy to the phone was made or not. The file reaches its name by a move, never by a
+  write in place: the Mac app reads it the moment it appears.
 - `doc` removes nothing but the output directory, `doc` in the target directory that
   `cargo metadata` names, and it reads the target directory, the build directory, and the
   libraries from that one `cargo metadata` document. It empties the output directory after the
@@ -110,18 +137,27 @@ over them.
   `cargo metadata`, the order of the steps, the step after the first pass of `cargo doc`, and
   the check of the index pages.
   `tests/doc.rs` runs the subcommand as a process, with a script in place of cargo.
+- `apple.rs` and `apple/` — the `apple` subcommand and one module for each build step of the
+  Apple viewer. `ffi.rs` packages the binding. `check.rs` lints and tests the Swift and builds
+  the signed app. `signing.rs` writes the signing settings. `device.rs` installs the app on
+  an iPhone. `live.rs` runs the check against a daemon. `mac.rs` opens the Mac app.
+  `handoff.rs` writes the file that hands a daemon to the app. `apple.rs` holds the commands
+  that write the Xcode project and build the app.
+  `tests/apple.rs` runs each step as a process.
 - `secret.rs` — `Password` and the `--password-env` value parser the camera tools share.
 - `standards.rs` and `standards/` — the checks of `STANDARDS.md` §1: `command.rs` (the three
   modes and their git calls), `finding.rs` (the rules' names), `config.rs` (`standards.toml`),
-  `installation.rs`, `prose.rs`, `markdown.rs`, `rust.rs`, `layout.rs`, `names.rs`,
-  `examples.rs`, `error_texts.rs`, and `commits.rs` (one family of rules each), `modules.rs`
+  `installation.rs`, `prose.rs`, `markdown.rs`, `rust.rs`, `swift.rs`, `layout.rs`,
+  `names.rs`, `examples.rs`, `error_texts.rs`, and `commits.rs` (one family of rules each),
+  `modules.rs`
   (the items and the module tree of a crate, which the rules that read a whole crate share),
   and `text.rs` (scanning without a pattern library).
 
 ## Testing
 
-Unit tests run without hardware; the probe's receive path runs against `iris-replay` on
-loopback. A change to a report is checked against a saved soak directory or daemon log; a
-change to `replay-bench` against a recording through `iris-replay`; the camera probes against
-a live camera within the root rules. A change to a file the fuzz targets include runs
-`just fuzz-build` and `just fuzz-clippy`.
+Unit tests run without hardware, on Linux and on macOS; the probe's receive path runs against
+`iris-replay` on loopback. Two tests that make a FIFO run on Linux alone, because `rustix`
+gives `mkfifoat` there and not on macOS. A change to a report is checked against a saved soak
+directory or daemon log; a change to `replay-bench` against a recording through `iris-replay`;
+the camera probes against a live camera within the root rules. A change to a file the fuzz
+targets include runs `just fuzz-build` and `just fuzz-clippy`.

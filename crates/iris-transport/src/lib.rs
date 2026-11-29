@@ -3,10 +3,10 @@
 //! This crate carries them. It holds three parts: the HTTP client, which
 //! sends each request to the daemon and hands its answer to the call's
 //! check; the export download; and the session loop of a live feed. Only the
-//! Linux viewer (`iris-gui`) depends on the crate. The planned iOS and macOS
-//! viewer that `docs/research/15-apple-clients.md` §4 designs carries its
-//! requests and feeds through its platform, so `iris-client` holds no
-//! networking or TLS code.
+//! Linux viewer (`iris-gui`) depends on the crate. The iOS and macOS viewer
+//! that `docs/research/15-apple-clients.md` §4 designs carries its requests
+//! and feeds through its platform, so `iris-client` holds no networking or
+//! TLS code.
 //!
 //! A [`Bearer`] is the root token, checked once to be one or more characters
 //! of visible ASCII. [`Client`] sends every request with the bearer it was

@@ -5,6 +5,13 @@ all-features = false
 [advisories]
 version = 2
 yanked = "deny"
+# chrono is unmaintained, and no release of it is free of the advisory. It is in the graph as
+# a build dependency alone: gst-plugin-gtk4, the video sink of the Linux viewer, stamps its
+# build date with it through gst-plugin-version-helper. No code of it runs in a shipped
+# artifact, and no release of the plugin builds without it.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "a build dependency of gst-plugin-gtk4 alone" },
+]
 
 [licenses]
 version = 2

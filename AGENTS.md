@@ -36,14 +36,20 @@ crates/iris-client   the rules a viewer applies to the daemon's API and to what 
                      VOD playlist rules, the timeline model, the playback selection, a live
                      fragment's media time, the sound placement rule, the live protocol with its
                      reconnect policy and byte budget, the live decoder
+crates/iris-ffi      the Apple viewer's binding: the part of iris-client its Swift calls,
+                     exported through UniFFI's generated scaffolding
 crates/iris-transport
                      the Linux viewer's transport: the requests of iris-client over reqwest and
                      tungstenite, the export download, and the live feed loop
 crates/iris-gui      Linux viewer: GTK 4 live grid, focus, playback, timeline, export
 crates/iris-tools    the tools binary: log summaries, soak sampler and report, benchmark driver,
-                     camera probes, gh-commit, the standards checks, doc
+                     camera probes, gh-commit, the standards checks, doc, the Apple viewer's
+                     build steps
 fuzz/                cargo-fuzz targets for the parsers (rule 8), with their own workspace,
                      lockfile, and pinned nightly
+apple/               the Apple viewer's Swift tree: its XcodeGen description, the app's
+                     sources, and the Swift package over the binding that `just apple-ffi`
+                     packages there, with its tests
 config/              cameras.example.toml (committed); *.local.toml copies (gitignored secrets)
 standards.toml       the accepted exceptions to `just standards`, each with its reason
 packaging/           systemd unit, sysusers file, and the install guide
@@ -82,7 +88,19 @@ third_party/         vendored dependencies with local patches (retina, oxvif); s
   dependencies as ARM code, on an ARM host or under `qemu-aarch64-static`), `just mutants FILE...`
   (mutation testing of the named source files; needs cargo-mutants), `just display-test` (the
   viewer's checks that need a display, on a virtual one; run after any change to `crates/iris-gui`,
-  since `just check` leaves them out).
+  since `just check` leaves them out), `just apple-ffi` (on a Mac with Xcode: the binding built
+  for iOS, the iOS simulator, and macOS, and packaged with its generated Swift under
+  `apple/IrisKit/Generated/`), `just apple-check` (on a Mac: that packaging, the format of the
+  Swift, the tests of the Swift package, and the signed builds of the app; run after any
+  change to `apple/` or `crates/iris-ffi`, since `just check` leaves it out), `just
+  apple-signing` (on a Mac: writes the app's signing settings to a file git ignores, when the
+  file is absent, and prints none of them), `just apple-device` (on a Mac: builds the signed
+  app for the one paired iPhone, installs it there, hands it the daemon that `IRISD_API` and
+  `IRISD_TOKEN` name, and launches it), `just apple-mac` (on a Mac: builds the signed Mac
+  app, hands it that daemon, and opens it), `just apple-live` (on a
+  Mac: fetches the camera list of the daemon that `IRISD_API` and `IRISD_TOKEN` name, through
+  the Swift transport, and checks it, reads a live feed of that daemon through the live
+  decoder, and fetches the recording of a window through its checks).
 - `just record 2m` — record the configured cameras for two minutes into the default root.
 - `cargo run -p irisd -- inspect <file.mp4>` — list fragments and timing of a recording.
 
