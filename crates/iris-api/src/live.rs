@@ -148,7 +148,9 @@ async fn session(
     let mut waiting_for_sync = true;
 
     // The first frame, from the backlog or live, carries the sample entry that
-    // selects the init segment, so nothing is sent before it.
+    // selects the init segment, so nothing is sent before it. The backlog is
+    // empty while its newest frame is older than `RECENT_AGE`, so a session
+    // opened during a stall waits for a live frame.
     let mut backlog = ring.recent_from_sync().into_iter();
 
     loop {

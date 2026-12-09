@@ -300,6 +300,10 @@ pub enum Rule {
     /// A page holds one event id twice.
     #[error("duplicate event id in response")]
     DuplicateEventId,
+    /// A page holds events out of (`nvr_time`, id) order, or its first event
+    /// is not after the cursor it was asked for.
+    #[error("events are out of order in response")]
+    EventsOutOfOrder,
     /// The event the daemon answered a retain mark with is not the one
     /// marked.
     #[error("retain response changed the event id")]
@@ -409,6 +413,10 @@ mod tests {
     /// variant added to `Rule` fails to compile here until it has an arm,
     /// which gives it a text and a successor. The walk reaches it only once
     /// another arm names it as the rule after.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "each rule's text and successor has one arm"
+    )]
     fn text_and_next(rule: Rule) -> (&'static str, Option<Rule>) {
         match rule {
             Rule::TimeRange => ("invalid time range", Some(Rule::TimeRangeTooLong)),
@@ -461,7 +469,14 @@ mod tests {
                 "event is outside the requested window",
                 Some(Rule::DuplicateEventId),
             ),
-            Rule::DuplicateEventId => ("duplicate event id in response", Some(Rule::AnotherEvent)),
+            Rule::DuplicateEventId => (
+                "duplicate event id in response",
+                Some(Rule::EventsOutOfOrder),
+            ),
+            Rule::EventsOutOfOrder => (
+                "events are out of order in response",
+                Some(Rule::AnotherEvent),
+            ),
             Rule::AnotherEvent => (
                 "retain response changed the event id",
                 Some(Rule::EmptyKeyframe),
@@ -512,9 +527,9 @@ mod tests {
 
     /// Each rule the walk visits has the text of the message a viewer shows, a
     /// stream URL's problem completing the sentence that names the URL. The
-    /// walk visits each rule once and counts 31, the variants of `Rule`. A
+    /// walk visits each rule once and counts 32, the variants of `Rule`. A
     /// variant added that no arm names as the rule after is never walked, and
-    /// the count shows it missing only once the 31 is raised to the number of
+    /// the count shows it missing only once the 32 is raised to the number of
     /// variants.
     #[test]
     fn each_rule_has_the_text_a_viewer_shows() {
@@ -527,7 +542,7 @@ mod tests {
             walked.push(rule);
             next = after;
         }
-        assert_eq!(walked.len(), 31, "the walk visits every rule");
+        assert_eq!(walked.len(), 32, "the walk visits every rule");
     }
 
     /// Statuses with the text a viewer shows for each: a code with the

@@ -7,8 +7,9 @@
 //! [`LiveError::ends_session`] of `iris-client`.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use iris_client::live::{self, LIVE_MESSAGE_BYTES, LiveError};
+use iris_client::live::{self, LIVE_MESSAGE_BYTES, LIVE_SILENCE, LiveError};
 use iris_core::time::{TIMESCALE, WallUs};
 use iris_mp4::decoder_config::DecoderConfig;
 use thiserror::Error as Refusal;
@@ -30,6 +31,24 @@ use crate::error::chain;
 pub fn live_message_bytes() -> u64 {
     // A `usize` is at most 64 bits wide on every target of the binding.
     LIVE_MESSAGE_BYTES as u64
+}
+
+/// The longest a live session waits for anything to arrive: [`LIVE_SILENCE`]
+/// of `iris-client`, the answer to its handshake, its first message, and each
+/// message after. Swift ends a session as failed when nothing arrives for
+/// this long.
+///
+/// # Example
+///
+/// ```
+/// use std::time::Duration;
+///
+/// assert_eq!(iris_ffi::live_silence(), Duration::from_secs(10));
+/// ```
+#[must_use]
+#[uniffi::export]
+pub fn live_silence() -> Duration {
+    LIVE_SILENCE
 }
 
 /// The ticks in a second of the times of a [`LiveSample`]: [`TIMESCALE`] of
@@ -270,15 +289,45 @@ mod tests {
     /// The wall time of every fragment of these tests.
     const WALL_US: i64 = 1_763_294_400_123_456;
 
+    /// A VPS, an SPS, and a PPS of a stream of 64 by 64 pixels that ffmpeg
+    /// wrote with libx265, as `crates/iris-mp4/tests/ffmpeg_hev1.rs` holds
+    /// them. A platform decoder takes them, and does not take
+    /// [`PARAMETER_SETS`].
+    const DECODABLE_SETS: [&[u8]; 3] = [
+        &[
+            0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00,
+            0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x1e, 0x95, 0x98, 0x09,
+        ],
+        &[
+            0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00,
+            0x00, 0x03, 0x00, 0x1e, 0xa0, 0x20, 0x81, 0x05, 0x96, 0x56, 0x69, 0x24, 0xca, 0xf0,
+            0x16, 0x80, 0x80, 0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00, 0x03, 0x00, 0x84,
+        ],
+        &[0x44, 0x01, 0xc1, 0x72, 0xb4, 0x22, 0x40],
+    ];
+
     /// The init message of an `hvc1` stream of 1920 by 1080 pixels.
     fn hevc_init() -> Vec<u8> {
+        let sets: Vec<&[u8]> = PARAMETER_SETS.iter().map(<[u8; 3]>::as_slice).collect();
+        hevc_init_of(&sets, 1920, 1080)
+    }
+
+    /// The init message of an `hvc1` stream of 64 by 64 pixels whose parameter
+    /// sets a platform decoder takes.
+    fn decodable_hevc_init() -> Vec<u8> {
+        hevc_init_of(&DECODABLE_SETS, 64, 64)
+    }
+
+    /// The init message of an `hvc1` stream of `width` by `height` pixels with
+    /// the VPS, the SPS, and the PPS of `sets`.
+    fn hevc_init_of(sets: &[&[u8]], width: u16, height: u16) -> Vec<u8> {
         let mut w = BoxWriter::default();
         let entry = w.begin(b"hvc1");
         w.zeros(6); // reserved
         w.u16(1); // data_reference_index
         w.zeros(16); // pre_defined and reserved
-        w.u16(1920);
-        w.u16(1080);
+        w.u16(width);
+        w.u16(height);
         w.u32(0x0048_0000); // horizresolution, 72 dpi
         w.u32(0x0048_0000); // vertresolution
         w.u32(0); // reserved
@@ -292,15 +341,15 @@ mod tests {
         w.bytes(&[0xf0, 0x00, 0xfc, 0xfd, 0xf8, 0xf8, 0, 0]); // through avgFrameRate
         w.u8(0x0f); // lengthSizeMinusOne: four-byte NAL lengths
         w.u8(3); // numOfArrays
-        for nal in PARAMETER_SETS {
+        for nal in sets {
             w.u8(0x80 | (nal[0] >> 1)); // array_completeness and the NAL unit type
             w.u16(1); // numNalus
-            w.u16(3); // nalUnitLength
-            w.bytes(&nal);
+            w.u16(u16::try_from(nal.len()).expect("a parameter set is short")); // nalUnitLength
+            w.bytes(nal);
         }
         w.end(hvcc);
         w.end(entry);
-        let entry = SampleEntry::new(w.into_bytes(), "hvc1.1.6.L120.90".into(), 1920, 1080);
+        let entry = SampleEntry::new(w.into_bytes(), "hvc1.1.6.L120.90".into(), width, height);
         init_message(&entry)
     }
 
@@ -410,6 +459,11 @@ mod tests {
     #[test]
     fn the_limit_of_a_message_is_16_mib_with_one_byte_for_the_type() {
         assert_eq!(live_message_bytes(), (16 << 20) + 1);
+    }
+
+    #[test]
+    fn the_limit_of_silence_is_that_of_iris_client() {
+        assert_eq!(live_silence(), LIVE_SILENCE);
     }
 
     #[test]
@@ -567,6 +621,17 @@ mod tests {
     #[test]
     fn the_swift_tests_read_the_hevc_init_message_built_here() {
         assert!(swift_messages().contains(&hex(&hevc_init())));
+    }
+
+    #[test]
+    fn the_swift_tests_read_the_decodable_hevc_init_message_built_here() {
+        assert!(swift_messages().contains(&hex(&decodable_hevc_init())));
+    }
+
+    #[test]
+    fn the_decodable_hevc_init_message_configures_a_decoder() {
+        let config = LiveDecoder::new().decode(&decodable_hevc_init());
+        assert!(matches!(&config, Ok(LiveItem::Config { .. })), "{config:?}");
     }
 
     #[test]

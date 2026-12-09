@@ -214,6 +214,35 @@ into its private root.
   writes the documentation to another directory, where the command made no directory. It exits
   with cargo's status when the check or the documentation fails, and with 128 plus the signal's
   number when a signal stopped cargo. `just doc` runs it.
+- `iris-tools viewer-check [--allow-insecure-http] [--ca-file FILE] [--live-gaps SECONDS]` —
+  sends the reads of the Linux viewer's transport to a running daemon. Each answer passes the check
+  of `iris-client`. The calls are the camera list, the segments of the first camera's main stream
+  in the last ten minutes, and its events in the last day. They also include the playlist of that
+  window and a keyframe at the start of the last segment. It reads thirty samples of a live feed of
+  its sub stream, of its main stream, and of its sound when the camera has it. It requires that
+  each init segment's configuration suits its feed, and prints what it configured.
+  `--live-gaps SECONDS` reads each live feed of the camera for SECONDS seconds after the live feed
+  checks. It prints the messages heard, the largest gap between two of them, and the sessions
+  begun, as `gaps: 1500 messages of the sub stream in 60 s, the largest gap 68 ms, 1 session`. A
+  feed of more than one session writes the plural, as `2 sessions`. SECONDS is at least one.
+  The command also downloads an export of a minute of the main stream, written under the
+  system's temporary directory and removed whether its init segment and scan pass the check of
+  `iris_client::export_file` or fail.
+  The export is asked for only when the last segment begins at or before the start of that minute
+  and ends at or after its end. When it does not, the command prints that the last segment does not
+  hold the minute of the export and asks for no export. `IRISD_API` names the origin and
+  `IRISD_TOKEN` its bearer; neither is printed. A failure names no URL of the daemon, and an origin
+  refused for plain HTTP is reported without its host. A failure of a TLS handshake keeps the words
+  of the platform's verifier, which can name the subject of the certificate that the server
+  presented.
+  Every read leaves the daemon as it was. The command stops at the first read that fails, with a
+  line naming it. It prints one line per read with counts and milliseconds, and a final line naming
+  the reads that passed. A ten-minute window without a segment asks for no playlist, no keyframe,
+  no live feed, and no export, and the command says so. The tests of `tests/viewer_check.rs` run
+  the command as a process, some against a fake daemon on the loopback. `--allow-insecure-http`
+  admits a plain-HTTP origin that is not the loopback, as the viewer's option of the same name
+  does. `--ca-file FILE` trusts a CA besides the platform's roots, as the viewer's option of the
+  same name.
 - `iris-tools apple ffi` — on a Mac with Xcode, packages the binding of the Apple viewer.
   It builds `iris-ffi` alone as a static library for five targets: iOS, the iOS simulator on
   two architectures, and macOS on two. It builds at the deployment targets iOS 27.0 and macOS
@@ -260,14 +289,16 @@ into its private root.
   in a file for its owner alone. The file is in the directory of Application Support, under
   the home directory, named by the bundle identifier of the signing file. The file is moved
   into place whole, since the app reads it the moment it arrives. `just apple-mac` runs it.
-- `iris-tools apple live` — on a Mac, packages the binding and runs the suite `LiveDaemon` of
-  the Swift package alone. The suite fetches the camera list of a running daemon and checks
-  it, and reads a live feed of the first camera through the live decoder. It fetches the
-  recording of a window of that camera through its checks.
-  `IRISD_API` names the origin of the daemon and `IRISD_TOKEN` its bearer. The command stops
-  when either is missing or empty. It reads neither value, and the suite inherits both. It
-  fails when the tests end well without the line that each check of the suite leaves in a
-  mark when it passed.
+- `iris-tools apple live` — on a Mac, packages the binding and runs the suite `LiveDaemon` of the
+  Swift package alone. The suite fetches the camera list of a running daemon and checks it. It
+  reads a live feed of each kind of the first camera: its sub stream, its main stream, and its
+  sound when it has sound. It notes what each init segment configured. It fetches the recording of
+  a window of that camera through its checks. It reads the events of a day of that camera page
+  after page, and downloads an export of a minute of that camera's main stream through the app's
+  export and finds it whole. It leaves the line `export` with a note of its bytes. `IRISD_API`
+  names the origin of the daemon and `IRISD_TOKEN` its bearer. The command stops when either is
+  missing or empty. It reads neither value, and the suite inherits both. It fails when the tests
+  end well without the line that each check of the suite leaves in a mark when it passed.
   `just apple-live` runs it.
 
 ## How it is used

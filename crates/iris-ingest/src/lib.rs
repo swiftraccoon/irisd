@@ -72,7 +72,7 @@ mod stats;
 mod steer;
 mod sync;
 
-pub use live::{LiveError, LiveFrame, LiveRing, LiveSubscription};
+pub use live::{LiveError, LiveFrame, LiveRing, LiveSubscription, RECENT_AGE};
 /// The most background `TEARDOWN` tasks retina runs at once in a process; a
 /// session dropped beyond it is not torn down (see [`background_teardowns`]).
 pub use retina::client::MAX_BACKGROUND_TEARDOWNS;

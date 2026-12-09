@@ -1,5 +1,6 @@
 import Foundation
 import IrisFFI
+import Synchronization
 import Testing
 
 @testable import IrisKit
@@ -13,6 +14,55 @@ private let messageLimit = 16_384
 /// The body of a list of one camera.
 private let oneCamera = Data(
     #"[{"id":"cam1","name":"Front","provisioned":false,"has_audio":true}]"#.utf8)
+
+/// The gzip of the camera list `[{"id":"cam1","name":"Front","provisioned":false}]`, made
+/// with `printf '%s' '[{"id":"cam1","name":"Front","provisioned":false}]' | gzip -n | xxd -i`.
+private let gzippedCameras = Data([
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x8b, 0xae, 0x56, 0xca, 0x4c,
+    0x51, 0xb2, 0x52, 0x4a, 0x4e, 0xcc, 0x35, 0x54, 0xd2, 0x51, 0xca, 0x4b, 0xcc, 0x4d, 0x05,
+    0xf2, 0xdc, 0x8a, 0xf2, 0xf3, 0x4a, 0x80, 0xdc, 0x82, 0xa2, 0xfc, 0xb2, 0xcc, 0xe2, 0xcc,
+    0xfc, 0xbc, 0x54, 0xa0, 0x9a, 0xb4, 0xc4, 0x9c, 0xe2, 0xd4, 0xda, 0x58, 0x00, 0x5c, 0xb0,
+    0x21, 0x58, 0x32, 0x00, 0x00, 0x00,
+])
+
+/// What a task that sent a request ended with.
+private enum Outcome: Sendable {
+    /// The answer that the transport gave.
+    case answer(Received)
+    /// The error that the call threw, as its text.
+    case failed(String)
+}
+
+/// The value of `call`, or nothing when five seconds pass before it gives one.
+private func bounded<T: Sendable>(_ call: @escaping @Sendable () async -> T) async -> T? {
+    let settled = Mutex(false)
+    return await withTaskGroup(of: Optional<T>.self) { group in
+        group.addTask {
+            await withCheckedContinuation { continuation in
+                let job = Task {
+                    let value = await call()
+                    let first = settled.withLock { held in
+                        defer { held = true }
+                        return !held
+                    }
+                    if first { continuation.resume(returning: value) }
+                }
+                let timer = Task {
+                    try? await Task.sleep(for: .seconds(5))
+                    let first = settled.withLock { held in
+                        defer { held = true }
+                        return !held
+                    }
+                    if first { continuation.resume(returning: nil) }
+                }
+                _ = (job, timer)
+            }
+        }
+        let result = await group.next()
+        group.cancelAll()
+        return result ?? nil
+    }
+}
 
 /// What one exchange with a fixture left.
 private struct Exchange {
@@ -145,6 +195,33 @@ private func exchange(_ reply: Reply, times: Int = 1) async throws -> Exchange {
     #expect(sent.contains("accept-encoding: identity\r\n"))
 }
 
+@Test func aValueInACodingNotAskedForFailsTheCall() async throws {
+    let reply = Reply.answer(
+        status: 200, headers: ["Content-Type: application/json", "Content-Encoding: gzip"],
+        body: gzippedCameras)
+    await #expect {
+        try await exchange(reply)
+    } throws: { error in
+        (error as? URLError)?.code == .cannotDecodeContentData
+    }
+}
+
+@Test func aRefusalInACodingNotAskedForKeepsItsStatusWithoutItsMessage() async throws {
+    let reply = Reply.answer(
+        status: 403, headers: ["Content-Type: text/plain", "Content-Encoding: gzip"],
+        body: gzippedCameras)
+    let received = try await exchange(reply).received
+    #expect(received.head.status == 403)
+    #expect(received.body == nil)
+}
+
+@Test func anAnswerThatNamesTheIdentityCodingIsHeld() async throws {
+    let reply = Reply.answer(
+        status: 200, headers: ["Content-Type: application/json", "Content-Encoding: Identity"],
+        body: oneCamera)
+    #expect(try await exchange(reply).received.body == oneCamera)
+}
+
 @Test func aMessageCutShortIsDropped() async throws {
     let reply = Reply.cutShort(status: 403, length: 100, body: Data(count: 10))
     #expect(try await exchange(reply).received.body == nil)
@@ -211,4 +288,113 @@ private func exchange(_ reply: Reply, times: Int = 1) async throws -> Exchange {
 
 @Test func aHeaderThatIsAbsentIsNoText() {
     #expect(headerText(nil) == nil)
+}
+
+/// What a fixture received of the request that keeps the event 7 until `until`.
+private func kept(until: Int64?) async throws -> (head: String, body: Data) {
+    let fixture = try await FixtureServer(.answer(status: 200))
+    defer { fixture.stop() }
+    let origin = try ApiOrigin.parse(text: fixture.origin)
+    let request = try origin.retainEvent(id: 7, until: until)
+    _ = try await Transport().send(request, bearer: try #require(Bearer("sentinel-token")))
+    return (try #require(fixture.heads.first), try #require(fixture.bodies.first))
+}
+
+@Test func aRequestWithABodyIsSentWithItsMethodAtItsPath() async throws {
+    let head = try await kept(until: 90_000_000).head
+    #expect(head.hasPrefix("POST /api/events/7/retain HTTP/1.1\r\n"))
+}
+
+@Test func theBodyOfARequestIsSentAsItIs() async throws {
+    #expect(try await kept(until: 90_000_000).body == Data(#"{"until":"90000000"}"#.utf8))
+    #expect(try await kept(until: nil).body == Data(#"{"until":null}"#.utf8))
+}
+
+@Test func aRequestWithABodySaysThatItIsJson() async throws {
+    let head = try await kept(until: 90_000_000).head.lowercased()
+    #expect(head.contains("content-type: application/json\r\n"))
+    #expect(head.contains("content-length: 20\r\n"))
+}
+
+@Test func aRequestWithABodyCarriesTheBearer() async throws {
+    let head = try await kept(until: nil).head.lowercased()
+    #expect(head.contains("authorization: bearer sentinel-token\r\n"))
+}
+
+@Test func aRemovalIsSentAsADeleteWithNoBody() async throws {
+    let fixture = try await FixtureServer(.answer(status: 204))
+    defer { fixture.stop() }
+    let origin = try ApiOrigin.parse(text: fixture.origin)
+    let request = try origin.removeCamera(camera: "cam8")
+    let received = try await Transport().send(
+        request, bearer: try #require(Bearer("sentinel-token")))
+    let head = try #require(fixture.heads.first)
+    #expect(head.hasPrefix("DELETE /api/cameras/cam8 HTTP/1.1\r\n"))
+    #expect(head.lowercased().contains("authorization: bearer sentinel-token\r\n"))
+    #expect(fixture.bodies == [Data()] && received.head.status == 204)
+    try origin.checkRemoveCamera(head: received.head, body: received.body)
+}
+
+@Test func aRequestWithNoBodySendsNone() async throws {
+    let fixture = try await FixtureServer(.answer(status: 200, body: oneCamera))
+    defer { fixture.stop() }
+    let origin = try ApiOrigin.parse(text: fixture.origin)
+    _ = try await Transport().send(origin.cameras(), bearer: try #require(Bearer("sentinel-token")))
+    #expect(fixture.bodies == [Data()])
+}
+
+@Test func aCancelledRequestEndsWithoutItsAnswer() async throws {
+    let fixture = try await FixtureServer(.silence)
+    defer { fixture.stop() }
+    let origin = try ApiOrigin.parse(text: fixture.origin)
+    let bearer = try #require(Bearer("sentinel-token"))
+    let job = Task { () -> Outcome in
+        do {
+            return .answer(try await Transport().send(origin.cameras(), bearer: bearer))
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+    try await Task.sleep(for: .milliseconds(200))
+    job.cancel()
+    let outcome = await bounded { await job.value }
+    guard let outcome else {
+        Issue.record("the cancelled send did not end within five seconds")
+        return
+    }
+    guard case .failed = outcome else {
+        Issue.record("the cancelled send gave an answer")
+        return
+    }
+}
+
+@Test func aRequestCancelledDuringItsBodyEndsWithoutItsAnswer() async throws {
+    let reply = Reply.stream(
+        status: 200, headers: ["Content-Type: application/json"],
+        chunks: [Data(count: 1)], ending: .open)
+    let fixture = try await FixtureServer(reply)
+    defer { fixture.stop() }
+    let origin = try ApiOrigin.parse(text: fixture.origin)
+    let bearer = try #require(Bearer("sentinel-token"))
+    let job = Task { () -> Outcome in
+        do {
+            return .answer(try await Transport().send(origin.cameras(), bearer: bearer))
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+    for _ in 0..<100 where fixture.heads.isEmpty {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    try await Task.sleep(for: .milliseconds(200))
+    job.cancel()
+    let outcome = await bounded { await job.value }
+    guard let outcome else {
+        Issue.record("the cancelled send did not end within five seconds")
+        return
+    }
+    guard case .failed = outcome else {
+        Issue.record("the cancelled send gave an answer")
+        return
+    }
 }

@@ -13,7 +13,9 @@ use gst::prelude::*;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use iris_client::api::{ApiError, EventRecord, Retention, Segment, Window};
-use iris_client::playback::{PlaybackSelection, ThumbnailTime, export_name, thumbnail_times};
+use iris_client::playback::{
+    PlaybackSelection, ThumbnailTime, export_name, export_window, thumbnail_times,
+};
 use iris_client::timeline_model::{PlaylistOffset, TimelineModel};
 use iris_client::vod::PlaybackFragment;
 use iris_core::id::{CameraId, StreamKind};
@@ -34,8 +36,6 @@ const VIDEO_SINK: &str = "glupload ! glcolorconvert ! gtk4paintablesink name=sin
 
 /// How often the playhead follows the pipeline position.
 const POSITION_PERIOD: Duration = Duration::from_millis(250);
-/// Most events drawn on the timeline.
-const EVENT_LIMIT: usize = 2000;
 /// How close an event must be to a seek target to be named in the title, or
 /// to the playhead to be kept.
 const EVENT_NEAR: Duration = Duration::from_secs(5);
@@ -322,7 +322,8 @@ impl Playback {
     }
 
     /// Sets one end of the export range at the playhead, or at the window's
-    /// edge when nothing has played yet.
+    /// edge when nothing has played yet. The playhead can lie outside the
+    /// playback window, in a boundary fragment.
     fn mark(&self, which: Mark) {
         let (mark_in, mark_out) = self.timeline.with_model(|model| match which {
             Mark::In => (Some(model.playhead.unwrap_or(model.from)), model.mark_out),
@@ -940,7 +941,7 @@ async fn fetch_window(
         .await
         .map_err(anyhow::Error::from);
     let events = client
-        .events(&camera, window, EVENT_LIMIT)
+        .events(&camera, window)
         .await
         .map_err(anyhow::Error::from);
     let playback = if segments.as_ref().is_ok_and(Vec::is_empty) {
@@ -970,25 +971,6 @@ async fn fetch_window(
         segments,
         events,
         playback,
-    }
-}
-
-/// The export range of the marks `mark_in` and `mark_out`. It is `None`
-/// unless both are set and the out mark is after the in mark. Otherwise it is
-/// the window between the marks, or the refusal of a range longer than
-/// [`iris_client::api::MAX_RANGE_US`], seven days. A mark is set at the
-/// playhead, or at the window's edge when nothing has played. The playhead
-/// can lie outside the playback window, in a boundary fragment.
-#[must_use]
-fn export_window(
-    mark_in: Option<WallUs>,
-    mark_out: Option<WallUs>,
-) -> Option<Result<Window, ApiError>> {
-    match (mark_in, mark_out) {
-        (Some(mark_in), Some(mark_out)) if mark_out > mark_in => {
-            Some(Window::try_new(mark_in, mark_out))
-        }
-        _ => None,
     }
 }
 
@@ -1030,7 +1012,7 @@ pub(crate) mod tests {
 
     use axum::routing;
     use futures::future::Either;
-    use iris_client::api::{MAX_RANGE_US, Rule};
+    use iris_client::api::MAX_RANGE_US;
     use iris_client::origin::{ApiOrigin, PlainHttp};
     use url::Url;
 
@@ -1867,52 +1849,6 @@ pub(crate) mod tests {
         assert!(marks_status(Some(i), None).ends_with("set the out mark"));
         assert!(marks_status(None, Some(o)).ends_with("set the in mark"));
         assert_eq!(marks_status(None, None), "");
-    }
-
-    #[test]
-    fn no_marks_give_no_export_range() {
-        assert!(export_window(None, None).is_none());
-    }
-
-    #[test]
-    fn one_mark_alone_gives_no_export_range() {
-        assert!(export_window(Some(at(0)), None).is_none());
-        assert!(export_window(None, Some(at(1))).is_none());
-    }
-
-    #[test]
-    fn an_out_mark_not_after_the_in_mark_gives_no_export_range() {
-        for (mark_in, mark_out) in [(5, 5), (5, 4)] {
-            assert!(
-                export_window(Some(at(mark_in)), Some(at(mark_out))).is_none(),
-                "[{mark_in}, {mark_out})"
-            );
-        }
-    }
-
-    #[test]
-    fn marks_a_window_admits_give_that_window() {
-        let range = export_window(Some(at(1)), Some(at(2)));
-        assert!(
-            matches!(range, Some(Ok(window)) if window == window_of(1, 2)),
-            "{range:?}"
-        );
-    }
-
-    /// Marks a microsecond more than seven days apart give the refusal whose
-    /// text the status shows after "export failed: ".
-    #[test]
-    fn marks_more_than_seven_days_apart_give_the_ranges_refusal() {
-        let week = i64::try_from(MAX_RANGE_US).unwrap();
-        let range = export_window(Some(at(0)), Some(at(week + 1)));
-        let Some(Err(refused)) = range else {
-            panic!("{range:?}");
-        };
-        assert!(
-            matches!(refused, ApiError::Invalid(Rule::TimeRangeTooLong)),
-            "{refused:?}"
-        );
-        assert_eq!(refused.to_string(), "time range exceeds seven days");
     }
 
     /// A VOD body of one fragment of `segment`, as the daemon writes it.

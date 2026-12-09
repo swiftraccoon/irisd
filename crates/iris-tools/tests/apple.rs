@@ -30,8 +30,9 @@ use tempfile::TempDir;
 /// test` appends the two variables of the live check to the file `live`.
 /// It writes the file that `IRIS_LIVE_PASSED` names unless `FAKE_NO_MARK`
 /// is set: a line for each check of the suite, or the lines that
-/// `FAKE_MARK` holds. With `FAKE_MARK_DIRECTORY` it makes a directory there,
-/// which no step can read as a mark.
+/// `FAKE_MARK` holds, then the line that `FAKE_NOTE` holds. With
+/// `FAKE_MARK_DIRECTORY` it makes a directory there, which no step can read
+/// as a mark.
 /// `cargo locate-project` prints a manifest beside the script. `cargo tree`
 /// prints `FAKE_TREE`, or a clean graph. `cargo rustc` writes the library of
 /// its target, `cargo run` writes the three files the generator does, and
@@ -99,7 +100,10 @@ case "$name $1" in
         if [ -n "$IRIS_LIVE_PASSED" ] && [ -n "$FAKE_MARK_DIRECTORY" ]; then
             mkdir "$IRIS_LIVE_PASSED"
         elif [ -n "$IRIS_LIVE_PASSED" ] && [ -z "$FAKE_NO_MARK" ]; then
-            printf '%s\n' ${FAKE_MARK:-cameras feed recording} > "$IRIS_LIVE_PASSED"
+            printf '%s\n' ${FAKE_MARK:-cameras feed recording events export} > "$IRIS_LIVE_PASSED"
+            if [ -n "$FAKE_NOTE" ]; then
+                printf '%s\n' "$FAKE_NOTE" >> "$IRIS_LIVE_PASSED"
+            fi
         fi
         ;;
     "xcrun devicectl")
@@ -1159,8 +1163,8 @@ fn a_check_that_passed_ends_with_its_line() {
         (
             Some(0),
             "apple-ffi: the binding packaged\n\
-             apple-live: the camera list, a live feed, and a recording of the daemon passed \
-             the check\n"
+             apple-live: the camera list, the live feeds, a recording, the events of a day, and \
+             an export of the daemon passed the check\n"
         )
     );
 }
@@ -1249,7 +1253,7 @@ fn a_mark_without_the_line_of_the_feed_is_no_check_of_a_feed() {
             String::from_utf8_lossy(&run.output.stdout).as_ref()
         ),
         (
-            "Error: apple-live: the tests ran no check of a live feed\n",
+            "Error: apple-live: the tests ran no check of the live feeds\n",
             "apple-ffi: the binding packaged\n"
         )
     );
@@ -1269,14 +1273,35 @@ fn a_line_that_only_starts_as_a_check_is_no_check() {
     let run = live_with_daemon(&[("FAKE_MARK", "cameras feeds")]);
     assert_eq!(
         run.standard_error(),
-        "Error: apple-live: the tests ran no check of a live feed\n"
+        "Error: apple-live: the tests ran no check of the live feeds\n"
     );
 }
 
 #[test]
 fn the_lines_of_a_mark_are_taken_in_any_order() {
-    let run = live_with_daemon(&[("FAKE_MARK", "recording feed cameras")]);
+    let run = live_with_daemon(&[("FAKE_MARK", "events recording feed cameras export")]);
     assert_eq!(run.output.status.code(), Some(0));
+}
+
+#[test]
+fn a_mark_without_the_line_of_the_export_is_no_check_of_an_export() {
+    let run = live_with_daemon(&[("FAKE_MARK", "cameras feed recording events")]);
+    assert_eq!(
+        run.standard_error(),
+        "Error: apple-live: the tests ran no check of an export\n"
+    );
+}
+
+#[test]
+fn a_note_of_the_export_is_printed() {
+    let run = live_with_daemon(&[("FAKE_NOTE", "export: 1 bytes of one minute")]);
+    assert_eq!(
+        String::from_utf8_lossy(&run.output.stdout),
+        "apple-ffi: the binding packaged\n\
+         apple-live: export: 1 bytes of one minute\n\
+         apple-live: the camera list, the live feeds, a recording, the events of a day, and an \
+         export of the daemon passed the check\n"
+    );
 }
 
 #[test]

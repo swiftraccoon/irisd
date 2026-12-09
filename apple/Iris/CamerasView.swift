@@ -7,6 +7,9 @@ struct CamerasView: View {
     let connection: Connection
     let grid: LiveGrid
 
+    /// The search for cameras on the network, while the sheet that adds a camera is open.
+    @State private var discovery: Discovery?
+
     #if os(macOS)
         private static let tileWidth: CGFloat = 280
     #else
@@ -18,7 +21,9 @@ struct CamerasView: View {
             if let playback = grid.playback {
                 PlaybackView(grid: grid, playback: playback)
             } else if let focused = grid.focused {
-                FocusView(grid: grid, tile: focused)
+                FocusView(grid: grid, tile: focused) { camera in
+                    await connection.remove(camera)
+                }
             } else {
                 tiles
             }
@@ -48,8 +53,21 @@ struct CamerasView: View {
             }
             .padding(8)
         }
+        .sheet(
+            isPresented: Binding(
+                get: { discovery != nil }, set: { if !$0 { discovery = nil } })
+        ) {
+            if let discovery {
+                DiscoveryView(connection: connection, discovery: discovery) {
+                    self.discovery = nil
+                }
+            }
+        }
         .navigationTitle("Cameras")
         .toolbar {
+            Button("Add Camera", systemImage: "plus") {
+                discovery = connection.discovery()
+            }
             Button("Refresh") {
                 Task { await connection.resume() }
             }

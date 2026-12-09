@@ -94,10 +94,11 @@ use url::Url;
 
 use crate::api::request::Head;
 use crate::api::{
-    ApiError, Call, Camera, DiscoveredDevice, EventId, EventRecord, MAX_ERROR_BODY_BYTES,
-    MAX_ERROR_MESSAGE_CHARS, ProfileStream, Rule, Segment, VodPlaylist, Window, recorded_in_window,
-    types, validate, validate_cameras, validate_devices, validate_event, validate_events,
-    validate_playback_fragments, validate_segments, validate_streams,
+    ApiError, Call, Camera, DiscoveredDevice, EventCursor, EventId, EventRecord,
+    MAX_ERROR_BODY_BYTES, MAX_ERROR_MESSAGE_CHARS, ProfileStream, Rule, Segment, VodPlaylist,
+    Window, recorded_in_window, types, validate, validate_cameras, validate_devices,
+    validate_event, validate_events, validate_playback_fragments, validate_segments,
+    validate_streams,
 };
 use crate::origin::ApiOrigin;
 use crate::vod::{self, PlaylistError};
@@ -287,8 +288,8 @@ pub fn segments(
     Ok(recorded_in_window(segments, window))
 }
 
-/// Checks the answer to [`ApiOrigin::events`] for `window` and `limit`: any
-/// `2xx`, a body of at most
+/// Checks the answer to [`ApiOrigin::events`] for `window`, `after`, and
+/// `limit`: any `2xx`, a body of at most
 /// [`MAX_LIST_BODY_BYTES`](crate::api::MAX_LIST_BODY_BYTES), and a page that
 /// [`validate_events`] accepts. The example of the [module](self) runs
 /// [`cameras`], whose steps this check takes too.
@@ -300,11 +301,12 @@ pub fn events(
     origin: &ApiOrigin,
     answer: &Answer<'_>,
     window: Window,
+    after: Option<EventCursor>,
     limit: usize,
 ) -> Result<Vec<EventRecord>, ApiError> {
     head(origin, answer, Call::Events)?;
     let events: Vec<EventRecord> = decoded(answer, Call::Events)?;
-    validate_events(&events, window, limit)?;
+    validate_events(&events, window, after, limit)?;
     Ok(events)
 }
 
@@ -597,7 +599,7 @@ mod tests {
             Call::AddCamera => add_camera(&origin, answer, &camera("cam8")).map(drop),
             Call::RemoveCamera => remove_camera(&origin, answer),
             Call::Segments => segments(&origin, answer, window()).map(drop),
-            Call::Events => events(&origin, answer, window(), 10).map(drop),
+            Call::Events => events(&origin, answer, window(), None, 10).map(drop),
             Call::Export => export(&origin, answer),
             Call::RetainEvent => retain_event(&origin, answer, event_id(7)).map(drop),
             Call::Keyframe => keyframe(&origin, answer).map(drop),
@@ -657,7 +659,14 @@ mod tests {
         let event = retain_event(&origin, &json(&url, 200, RETAINED.as_bytes()), event_id(7));
         let event = event.unwrap();
         assert_eq!((event.id, event.retain_until), (event_id(7), Some(time(9))));
-        let listed = events(&origin, &json(&url, 200, EVENTS.as_bytes()), window(), 10).unwrap();
+        let listed = events(
+            &origin,
+            &json(&url, 200, EVENTS.as_bytes()),
+            window(),
+            None,
+            10,
+        )
+        .unwrap();
         assert_eq!(
             listed.iter().map(|event| event.id).collect::<Vec<_>>(),
             [event_id(1)]
@@ -1327,7 +1336,7 @@ mod tests {
                 .unwrap(),
             Call::RemoveCamera => origin.remove_camera(&cam),
             Call::Segments => origin.segments(&cam, StreamKind::Main, window()),
-            Call::Events => origin.events(&cam, window(), 10).unwrap(),
+            Call::Events => origin.events(&cam, window(), None, 10).unwrap(),
             Call::Export => origin.export(&cam, StreamKind::Main, window()),
             Call::RetainEvent => origin.retain_event(event_id(7), Retention::Release),
             Call::Keyframe => origin.keyframe(&cam, StreamKind::Main, time(50)),
@@ -1497,6 +1506,34 @@ mod tests {
     /// An event's id is positive, as every `EventId` is, so a retained event
     /// or a page of events that carries another does not decode.
     #[test]
+    fn a_page_after_a_cursor_holds_only_events_after_it() {
+        let url = on_origin("/api/x");
+        let cursor = EventCursor {
+            time: time(5),
+            id: event_id(1),
+        };
+        let origin = origin();
+        assert_eq!(
+            events(
+                &origin,
+                &json(&url, 200, EVENTS.as_bytes()),
+                window(),
+                Some(cursor),
+                10
+            )
+            .unwrap_err()
+            .to_string(),
+            "events are out of order in response"
+        );
+        let next = br#"[{"id":2,"kind":"motion","nvr_time":6,"retain_until_us":null}]"#;
+        let listed = events(&origin, &json(&url, 200, next), window(), Some(cursor), 10).unwrap();
+        assert_eq!(
+            listed.iter().map(|event| event.id).collect::<Vec<_>>(),
+            [event_id(2)]
+        );
+    }
+
+    #[test]
     fn an_event_whose_id_is_not_positive_does_not_decode() {
         let url = on_origin("/api/x");
         let retained = br#"{"id":0,"kind":"motion","nvr_time":5,"retain_until_us":9}"#;
@@ -1516,7 +1553,7 @@ mod tests {
             Some("invalid event id at line 1 column 7")
         );
         let listed = br#"[{"id":-1,"kind":"motion","nvr_time":5,"retain_until_us":null}]"#;
-        let refused = events(&origin(), &json(&url, 200, listed), window(), 10).unwrap_err();
+        let refused = events(&origin(), &json(&url, 200, listed), window(), None, 10).unwrap_err();
         assert!(
             matches!(
                 refused,
@@ -1561,14 +1598,20 @@ mod tests {
             "segment is outside the requested window"
         );
         assert_eq!(
-            events(&origin, &json(&url, 200, EVENTS.as_bytes()), window(), 0)
-                .unwrap_err()
-                .to_string(),
+            events(
+                &origin,
+                &json(&url, 200, EVENTS.as_bytes()),
+                window(),
+                None,
+                0
+            )
+            .unwrap_err()
+            .to_string(),
             "invalid event page limit"
         );
         let late = br#"[{"id":1,"kind":"motion","nvr_time":100,"retain_until_us":null}]"#;
         assert_eq!(
-            events(&origin, &json(&url, 200, late), window(), 10)
+            events(&origin, &json(&url, 200, late), window(), None, 10)
                 .unwrap_err()
                 .to_string(),
             "event is outside the requested window"

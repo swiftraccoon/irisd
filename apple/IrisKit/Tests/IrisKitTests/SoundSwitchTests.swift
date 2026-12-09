@@ -8,6 +8,20 @@ import Testing
 /// An audio session that counts how often it was taken and given back.
 final class CountingSession: AudioSession {
     private let counts = Mutex((takes: 0, gives: 0))
+    private let quiet = Mutex((holds: 0, releases: 0))
+
+    /// How often the session was held quietly.
+    var holds: Int { quiet.withLock { $0.holds } }
+    /// How often a quiet hold was let go.
+    var releases: Int { quiet.withLock { $0.releases } }
+
+    func hold() {
+        quiet.withLock { $0.holds += 1 }
+    }
+
+    func release() {
+        quiet.withLock { $0.releases += 1 }
+    }
 
     /// How often the session was taken.
     var takes: Int { counts.withLock { $0.takes } }

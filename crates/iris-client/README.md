@@ -36,16 +36,21 @@ the example that shows its use.
     message after a refused status, up to 16 KiB), or `Value` (up to the call's limit).
   - `answer` — the check of each call's answer, named as its builder. A check takes the `Answer`
     a transport received and returns the call's value or an `ApiError`.
-  - The answer types are `Camera`, `Segment`, `EventRecord` with `EventId` and `EventKind`,
-    `DiscoveredDevice`, `ProfileStream`, and `VodPlaylist`. The request bodies are `NewCamera`
-    and `StreamUrlsRequest`. A `Retention` is what a retain mark does to an event's footage:
-    keep it `Until` a time, or `Release` it.
+  - `EventPages` — the state of reading a window's events page by page, which a transport drives.
+    `request(origin)` gives the next request or none, and `answer(origin, answer)` takes its answer.
+    `events()` and `into_events()` give the events held, and `is_finished()` and `reached_limit()`
+    say how it stands.
+  - The answer types are `Camera`, `Segment`, `EventRecord` with `EventId`, `EventKind`, and
+    `EventCursor`, `DiscoveredDevice`, `ProfileStream`, and `VodPlaylist`. The request bodies are
+    `NewCamera` and `StreamUrlsRequest`. A `Retention` is what a retain mark does to an event's
+    footage: keep it `Until` a time, or `Release` it.
   - The validators an answer passes: `validate_cameras`, `validate_segments` with
     `recorded_in_window`, `validate_events`, `validate_event`, `validate_playback_fragments`,
     `validate_devices`, and `validate_streams`. The text rules are `is_valid_display_string`,
     `is_valid_camera_text`, and `is_valid_device_host`, and `rtsp_url_problem(url)` gives the
     `StreamUrlProblem` of a camera's stream URL.
-  - The bounds of each answer and request: the `MAX_*` constants and `DISCOVERY_WAIT_MS`.
+  - The bounds of each answer and request: the `MAX_*` constants, `EVENT_PAGE`, and
+    `DISCOVERY_WAIT_MS`.
   - `ApiError` — each refusal, with the text a viewer shows. `Call` names a request as a
     viewer's messages do ("listing the cameras"), and `Rule` is the rule that an answer or a
     request broke.
@@ -67,7 +72,27 @@ the example that shows its use.
   `thumbnail_times(window, segments, slots)` gives a `ThumbnailTime` for each slot of a strip of
   thumbnails that shows a recording. `export_name(camera, kind, from)` gives an export's file
   name: the camera, the kind, and the start in UTC to the second, as in
-  `cam1-main-20261101T000000Z.mp4`.
+  `cam1-main-20261101T000000Z.mp4`. `export_window(mark_in, mark_out)` gives the range of an
+  export from the two marks a person sets on a timeline. There is none unless both are set
+  and the out mark is after the in mark, and a range over seven days is refused.
+- `forms` — the forms a viewer fills to add a camera. `camera_from_form(form)` turns a
+  `CameraForm` as typed into the `NewCamera` to add, or names its first problem.
+  `stream_request(form)` turns a `LookupForm` into the lookup of the stream URLs of a
+  camera: the one picked among those discovered, or the host of a typed stream URL.
+  Both forms name a typed stream URL whose host the daemon's host rule
+  (`iris_core::config::is_valid_host`) refuses, so no request is made for it.
+  `stream_fill(streams)` gives the main and the sub URL that the profiles fill in.
+  `port_for_scheme(port, scheme)` moves a default port with its `DeviceScheme`, and
+  `device_label(device)` names a discovered camera. A problem is a `FormProblem` with the
+  words a viewer shows. Both forms hold a password, and their `Debug` output shows nothing.
+- `export_file` — an export as a file a viewer downloaded. `check(init, scan)` says whether
+  the file is the whole export of a picture. The scan of `iris-mp4` must reach the last byte
+  with every checksum right. The picture must end within a millisecond of the end that the
+  edit of its first track declares. A refusal is an `ExportFault` with the text to show. A
+  transport can end a download without an error on a body the daemon cut short
+  (`docs/research/15-apple-clients.md` §3.11). The caller scans the file: the crate reads
+  none. One cut passes, the one that removes only the sound after the last fragment of the
+  picture.
 - `live` — a live feed as a viewer reads it, without a transport:
   - `live_message(message)` reads a message's type byte and gives a `LiveMessage`: `Init` after
     `MSG_INIT`, or `Fragment` after `MSG_FRAGMENT`, with the payload. `LIVE_PAYLOAD_BYTES`
@@ -85,7 +110,8 @@ the example that shows its use.
     placed in the message by its offset and length. The Linux viewer pushes its messages into
     GStreamer's demuxer and does not use the decoder.
   - `Reconnect` — when a feed connects again. `after(end)` takes a `SessionEnd` and answers
-    with `Next`, and `FeedEvent` is what a feed tells its view.
+    with `Next`, and `FeedEvent` is what a feed tells its view. `Failed` carries the reason a
+    session failed and the pause before the next attempt.
   - `LiveBudget` — the bound on the live payload bytes alive in a viewer at once, across all
     its sinks. `reserve(bytes)` gives a `Reservation`, which returns its bytes when dropped.
   - `LiveError` — each refusal of the framing and of the decoder. `ends_session()` says
@@ -94,7 +120,9 @@ the example that shows its use.
   (`docs/research/13-audio.md` §10.4). `fragment(feed, media, running)` notes a fragment of
   either `Medium` and returns a `Placement` when offsets are to be put in force: the offset of
   each feed, and the `Engagement` of the placement. `DELAY` (500 ms) is how long after its
-  least-delay arrival a frame plays.
+  least-delay arrival a frame plays. `SoundClock::new()` holds the picture from the sound's
+  first fragment on. `SoundClock::holding_picture()` holds it from its own first fragment,
+  with sound or without, for a view that shows one camera alone.
 
 ## How it is used
 
@@ -168,10 +196,10 @@ feed's `Reconnect` how the session ended.
 
 ## Invariants and limits
 
-- Nothing in the crate panics on its input. The input of `vod`, `live`, and `api::answer` comes
-  from the network, and the fuzz targets `vod_playlist`, `live_fragment`, `live_message`,
-  `live_sample`, and `client_answers` run them on arbitrary bytes. A validator bounds the
-  length of a list before it sizes a set by it.
+- Nothing in the crate panics on its input. The input of `vod`, `live`, `api::answer`, and
+  `export_file` comes from the network, and the fuzz targets `vod_playlist`, `live_fragment`,
+  `live_message`, `live_sample`, `client_answers`, and `export_file` run them on arbitrary
+  bytes. A validator bounds the length of a list before it sizes a set by it.
 - A check runs in one order, and the first rule an answer breaks is its refusal. The order is
   the origin, the status, the content type, the body's bound, decoding, the validator, then the
   rules of that call alone. A refused status comes before any rule of the body.
@@ -191,7 +219,15 @@ feed's `Reconnect` how the session ended.
   request that breaks a rule, and nothing is sent. `events` refuses a page limit outside 1 to
   10,000, which the daemon would clamp to that range. `discover` refuses a wait outside 500 to
   10,000 ms, which the daemon would answer with 400. `add_camera` refuses a stream URL that
-  `rtsp_url_problem` finds a problem with.
+  `rtsp_url_problem` finds a problem with. A page of events is checked to be in order: each
+  event after the one before by its receipt time and then by its id. The first event is after
+  the cursor of its request when it has one, and a page that is not in order is refused, as one
+  with an id twice is.
+- The pages ask `EVENT_PAGE` (2,000) events at a time, each page after the last event held. A page
+  shorter than its limit does not end the list: only a page with no event does, or
+  `MAX_WINDOW_EVENTS` (100,000) events held, and `reached_limit()` then says so. A page that holds
+  an id of an earlier page is refused. A refused answer leaves the pages as they were, with the
+  same request to send.
 - The bearer never enters the crate. The `Debug` output of a `NewCamera` and of a
   `StreamUrlsRequest` redacts the password. The `Debug` output of a request, an answer, a
   playlist, a selection, a snapshot, and a live message shows the length of each body, never its
@@ -254,6 +290,8 @@ feed's `Reconnect` how the session ended.
   2 s and doubles to 60 s (2, 4, 8, 16, 32, 60, 60 s) until a session delivers a fragment. An
   audio feed answered 404 stops, since the camera records no audio; a video feed answered 404
   retries. A feed calls `delivered()` before `after()` for the same session.
+- A live session that hears nothing for `LIVE_SILENCE` (10 s) has failed. The limit covers the
+  answer to the handshake, the first message, and each wait for the next message.
 - A `LiveBudget` admits a reservation only while the sum of the bytes reserved stays at or below
   its limit, and refuses one whose sum overflows; a refusal reserves nothing. It counts with one
   compare-and-swap loop and no lock, and a dropped reservation returns its bytes on any thread.
@@ -288,8 +326,9 @@ camera.
   under `cfg(doctest)`. `cargo test -p iris-client --doc` runs them alone.
 - `just cross-test` runs the tests as 64-bit ARM code (`aarch64-unknown-linux-musl`), on a
   64-bit ARM host or under `qemu-aarch64-static`.
-- The fuzz targets `vod_playlist`, `live_fragment`, `live_message`, `live_sample`, and
-  `client_answers` (`fuzz/README.md`) depend on the crate; `just fuzz-build` builds them.
+- The fuzz targets `vod_playlist`, `live_fragment`, `live_message`, `live_sample`,
+  `client_answers`, and `export_file` (`fuzz/README.md`) depend on the crate; `just fuzz-build`
+  builds them.
 - `just mutants FILE` runs mutation testing on a source file; `crates/iris-client/AGENTS.md`
   lists the files in which no mutant is missed.
 - On 2026-11-16 the decoder read the live feeds of the test daemon, H.265 main and sub streams

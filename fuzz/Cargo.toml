@@ -171,6 +171,13 @@ test = false
 [[bin]]
 bench = false
 doc = false
+name = "export_file"
+path = "fuzz_targets/export_file.rs"
+test = false
+
+[[bin]]
+bench = false
+doc = false
 name = "tools_protocol"
 path = "fuzz_targets/tools_protocol.rs"
 test = false

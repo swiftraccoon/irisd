@@ -109,3 +109,15 @@ import SwiftUI
         }
     }
 #endif
+
+extension View {
+    /// Keeps the title of a view in its bar on an iPhone, where a large title would take the
+    /// room of the picture under it.
+    func titleInTheBar() -> some View {
+        #if os(iOS)
+            return self.navigationBarTitleDisplayMode(.inline)
+        #else
+            return self
+        #endif
+    }
+}

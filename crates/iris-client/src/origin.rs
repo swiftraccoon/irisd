@@ -139,7 +139,7 @@ fn is_private_or_shared(address: Ipv4Addr) -> bool {
 /// let origin = ApiOrigin::parse(address, PlainHttp::LoopbackOnly)?;
 /// let camera = CameraId::try_new("cam1")?;
 /// let minute = Window::try_new(WallUs::new(0), WallUs::new(60_000_000))?;
-/// let Err(empty) = origin.events(&camera, minute, 0) else {
+/// let Err(empty) = origin.events(&camera, minute, None, 0) else {
 ///     return Err("an empty page is refused".into());
 /// };
 /// assert_eq!(empty.to_string(), "invalid event page limit");

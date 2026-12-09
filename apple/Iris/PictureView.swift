@@ -1,3 +1,4 @@
+import IrisFFI
 import IrisKit
 import SwiftUI
 
@@ -69,10 +70,39 @@ struct TileView: View {
 struct FocusView: View {
     let grid: LiveGrid
     let tile: LiveTile
+    /// Asks the daemon to remove a camera, and gives the refusal of a removal that failed.
+    let remove: (Camera) async -> Refusal?
+
+    /// Whether the question before a removal is open.
+    @State private var confirming = false
+    /// The refusal of the last removal, while it is shown.
+    @State private var refusal: Refusal?
 
     var body: some View {
         PictureView(tile: tile, caption: tile.view.phase.caption)
             .navigationTitle(tile.camera.name)
+            .titleInTheBar()
+            .confirmationDialog(
+                "Remove \(tile.camera.name)?", isPresented: $confirming,
+                titleVisibility: .visible
+            ) {
+                Button("Remove", role: .destructive) {
+                    Task { refusal = await remove(tile.camera) }
+                }
+            } message: {
+                Text(
+                    "The daemon stops recording \(tile.camera.name) (\(tile.camera.id)) and "
+                        + "forgets it. Its recordings stay.")
+            }
+            .alert(
+                "The camera was not removed",
+                isPresented: Binding(get: { refusal != nil }, set: { if !$0 { refusal = nil } }),
+                presenting: refusal
+            ) { _ in
+                Button("OK") {}
+            } message: { refusal in
+                Text("\(refusal.message) \(refusal.advice)")
+            }
             .toolbar {
                 ToolbarItem(placement: .navigation) {
                     Button("Cameras", systemImage: "chevron.backward") {
@@ -82,6 +112,19 @@ struct FocusView: View {
                 ToolbarItem {
                     Button("Recordings", systemImage: "clock.arrow.circlepath") {
                         grid.openRecordings(of: tile.id)
+                    }
+                }
+                if tile.pictureInPicture.isOffered {
+                    ToolbarItem {
+                        PictureInPictureButton(pictureInPicture: tile.pictureInPicture)
+                    }
+                }
+                // A camera of the configuration file is not removed through the API.
+                if tile.camera.provisioned {
+                    ToolbarItem {
+                        Button("Remove Camera", systemImage: "trash", role: .destructive) {
+                            confirming = true
+                        }
                     }
                 }
                 if let sound = tile.sound {
@@ -96,5 +139,21 @@ struct FocusView: View {
                     }
                 }
             }
+    }
+}
+
+/// The button that floats a picture over the other windows, or brings back one that
+/// floats. A view shows it where the platform offers Picture in Picture.
+struct PictureInPictureButton: View {
+    let pictureInPicture: PictureInPicture
+
+    var body: some View {
+        Button(
+            pictureInPicture.isActive ? "Bring Back" : "Picture in Picture",
+            systemImage: pictureInPicture.isActive ? "pip.exit" : "pip.enter"
+        ) {
+            pictureInPicture.toggle()
+        }
+        .disabled(!pictureInPicture.isActive && !pictureInPicture.isPossible)
     }
 }

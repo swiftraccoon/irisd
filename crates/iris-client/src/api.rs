@@ -1,7 +1,8 @@
 //! The irisd HTTP API as a viewer uses it, without a transport. The module
 //! holds its requests, the checks their answers pass, and the answers as the
-//! viewer decodes them. It also holds the bounds each is checked against and
-//! the rules each passes. A request that
+//! viewer decodes them. It also holds the state of a viewer's loop over a
+//! window's event pages, the bounds each is checked against, and the rules
+//! each passes. A request that
 //! names a time range takes a [`Window`]. A method of
 //! [`ApiOrigin`](crate::origin::ApiOrigin) builds each call's [`HttpRequest`].
 //! The viewer's transport sends the request with the bearer. Once the
@@ -35,6 +36,7 @@
 pub mod answer;
 mod error;
 mod limits;
+mod pages;
 mod request;
 mod types;
 mod validate;
@@ -42,16 +44,17 @@ mod validate;
 pub use answer::Answer;
 pub use error::{ApiError, Call, Rule};
 pub use limits::{
-    DISCOVERY_WAIT_MS, MAX_CAMERA_BODY_BYTES, MAX_CAMERAS, MAX_CAMERAS_BODY_BYTES,
+    DISCOVERY_WAIT_MS, EVENT_PAGE, MAX_CAMERA_BODY_BYTES, MAX_CAMERAS, MAX_CAMERAS_BODY_BYTES,
     MAX_DEVICES_BODY_BYTES, MAX_DISCOVERED_DEVICES, MAX_DISPLAY_STRING_BYTES, MAX_ENDPOINT_CHARS,
     MAX_ERROR_BODY_BYTES, MAX_ERROR_MESSAGE_CHARS, MAX_EVENTS, MAX_HOST_BYTES, MAX_KEYFRAME_BYTES,
     MAX_LABEL_CHARS, MAX_LIST_BODY_BYTES, MAX_PROFILE_STREAMS, MAX_RANGE_US, MAX_RETAIN_BODY_BYTES,
-    MAX_SEGMENTS, MAX_STREAM_URL_BYTES, MAX_STREAMS_BODY_BYTES,
+    MAX_SEGMENTS, MAX_STREAM_URL_BYTES, MAX_STREAMS_BODY_BYTES, MAX_WINDOW_EVENTS,
 };
+pub use pages::EventPages;
 pub use request::{BodyRead, HttpRequest, Method, READ_IDLE, STREAM_LOOKUP_READ_IDLE};
 pub use types::{
-    Camera, DiscoveredDevice, EventId, EventKind, EventRecord, NewCamera, ProfileStream, Retention,
-    Segment, StreamUrlsRequest, VodPlaylist,
+    Camera, DiscoveredDevice, EventCursor, EventId, EventKind, EventRecord, NewCamera,
+    ProfileStream, Retention, Segment, StreamUrlsRequest, VodPlaylist,
 };
 pub use validate::{
     StreamUrlProblem, Window, is_valid_camera_text, is_valid_device_host, is_valid_display_string,

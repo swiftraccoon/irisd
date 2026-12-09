@@ -1295,9 +1295,11 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
                 .token_env
                 .as_ref()
                 .map(|name| {
-                    std::env::var(name).with_context(|| {
-                        format!("API token environment variable {name} is unavailable")
-                    })
+                    crate::secret::from_env(name)
+                        .map_err(anyhow::Error::msg)
+                        .with_context(|| {
+                            format!("API token environment variable {name} is unavailable")
+                        })
                 })
                 .transpose()?;
             api_check_blocking(

@@ -1,3 +1,4 @@
+import Synchronization
 import Testing
 
 @testable import IrisKit
@@ -88,4 +89,108 @@ private func probedWhileClosed() async -> (result: ProbeResult, took: Duration) 
 
 @Test func aProbeOfAClosedPortAnswersWhenItsTimeIsUp() async throws {
     #expect(await probedWhileClosed().took < .seconds(3))
+}
+
+/// The answer of a caller that waits for `deciding`.
+private func answer(of deciding: Deciding) async -> ProbeResult {
+    await withCheckedContinuation { deciding.begin($0) }
+}
+
+/// The value of `task` within two seconds, or nothing when the two seconds pass first.
+private func withinTwoSeconds(of task: Task<ProbeResult, Never>) async -> ProbeResult? {
+    let settled = Mutex(false)
+    return await withTaskGroup(of: ProbeResult?.self) { group in
+        group.addTask {
+            await withCheckedContinuation { continuation in
+                let job = Task {
+                    let result = await task.value
+                    let first = settled.withLock { held in
+                        defer { held = true }
+                        return !held
+                    }
+                    if first { continuation.resume(returning: result) }
+                }
+                let timer = Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    let first = settled.withLock { held in
+                        defer { held = true }
+                        return !held
+                    }
+                    if first { continuation.resume(returning: nil) }
+                }
+                _ = (job, timer)
+            }
+        }
+        let result = await group.next()
+        group.cancelAll()
+        return result ?? nil
+    }
+}
+
+/// The answer of a caller that waits for `deciding`, or nothing when two seconds pass first.
+private func answerWithinTwoSeconds(of deciding: Deciding) async -> ProbeResult? {
+    await withinTwoSeconds(of: Task { await answer(of: deciding) })
+}
+
+@Test func aDeadlineBeforeTheCallerWaitsIsAnswered() async {
+    let deciding = Deciding()
+    deciding.take(.deadline)
+    let result = await answerWithinTwoSeconds(of: deciding)
+    #expect(result != nil, "no answer within two seconds: the caller waits for ever")
+    #expect(result == .unreachable)
+}
+
+@Test func aDenialBeforeTheCallerWaitsIsDeniedAtTheDeadline() async {
+    let deciding = Deciding()
+    deciding.take(.waitingOnLocalNetwork)
+    deciding.take(.deadline)
+    let result = await answerWithinTwoSeconds(of: deciding)
+    #expect(result != nil, "no answer within two seconds: the caller waits for ever")
+    #expect(result == .localNetworkDenied)
+}
+
+@Test func anEventAfterTheAnswerChangesNothing() async {
+    let deciding = Deciding()
+    deciding.take(.failed)
+    deciding.take(.ready)
+    let result = await answerWithinTwoSeconds(of: deciding)
+    #expect(result != nil, "no answer within two seconds: the caller waits for ever")
+    #expect(result == .unreachable)
+}
+
+@Test func aCallerThatWaitsIsAnsweredByALaterEvent() async {
+    let deciding = Deciding()
+    let registered = Mutex(false)
+    let child = Task {
+        await withCheckedContinuation { waiter in
+            deciding.begin(waiter)
+            registered.withLock { $0 = true }
+        }
+    }
+    while !registered.withLock({ $0 }) {
+        await Task.yield()
+    }
+    deciding.take(.ready)
+    let result = await withinTwoSeconds(of: child)
+    #expect(result != nil, "no answer within two seconds: the caller waits for ever")
+    #expect(result == .reached)
+}
+
+@Test func aSecondAnswerIsNotGivenToTheCaller() async {
+    let deciding = Deciding()
+    let registered = Mutex(false)
+    let child = Task {
+        await withCheckedContinuation { waiter in
+            deciding.begin(waiter)
+            registered.withLock { $0 = true }
+        }
+    }
+    while !registered.withLock({ $0 }) {
+        await Task.yield()
+    }
+    deciding.take(.ready)
+    deciding.take(.deadline)
+    let result = await withinTwoSeconds(of: child)
+    #expect(result != nil, "no answer within two seconds: the caller waits for ever")
+    #expect(result == .reached)
 }

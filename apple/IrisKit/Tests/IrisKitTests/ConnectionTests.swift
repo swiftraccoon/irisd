@@ -16,6 +16,8 @@ private enum Answer: Sendable {
     case refused(UInt16)
     /// An error of the session.
     case failure(URLError.Code)
+    /// A status with a body of JSON.
+    case answer(UInt16, String)
 }
 
 /// A fetcher that records the URL and the token of each request and answers from a queue.
@@ -24,6 +26,7 @@ private final class FakeFetcher: Fetching {
     struct Sent: Equatable, Sendable {
         let url: String
         let token: String
+        var method = "GET"
     }
 
     private struct State {
@@ -43,7 +46,8 @@ private final class FakeFetcher: Fetching {
 
     func send(_ request: HttpRequest, bearer: Bearer) async throws -> Received {
         let answer = state.withLock { state in
-            state.sent.append(Sent(url: request.url(), token: bearer.token))
+            state.sent.append(
+                Sent(url: request.url(), token: bearer.token, method: request.method()))
             return state.answers.isEmpty ? .cameras : state.answers.removeFirst()
         }
         let json = "application/json"
@@ -57,6 +61,9 @@ private final class FakeFetcher: Fetching {
             return Received(head: head, body: Data(#"{"error":"no"}"#.utf8))
         case .failure(let code):
             throw URLError(code)
+        case .answer(let status, let body):
+            let head = AnswerHead(status: status, contentType: json, finalUrl: request.url())
+            return Received(head: head, body: Data(body.utf8))
         }
     }
 }
@@ -158,6 +165,56 @@ private final class HeldFetcher: Fetching {
     }
 }
 
+/// A fetcher that holds each request until a test answers it, by the request's order.
+private final class HeldAnswerFetcher: Fetching {
+    private struct State {
+        var sent: [FakeFetcher.Sent] = []
+        var answers: [AsyncStream<Received>.Continuation] = []
+        var fallback: Received?
+    }
+
+    private let state = Mutex(State())
+    private let entered = AsyncStream<Void>.makeStream()
+
+    /// Each request, in order.
+    var sent: [FakeFetcher.Sent] { state.withLock { $0.sent } }
+
+    /// Waits until the fetcher has been asked once more.
+    func waitUntilEntered() async {
+        for await _ in entered.stream {
+            return
+        }
+    }
+
+    /// Answers the request at `index` with `received`.
+    func answer(at index: Int, with received: Received) {
+        state.withLock { $0.answers[index] }.yield(received)
+    }
+
+    /// Answers every request asked after this call with `received`.
+    func answerLaterRequests(with received: Received) {
+        state.withLock { $0.fallback = received }
+    }
+
+    func send(_ request: HttpRequest, bearer: Bearer) async throws -> Received {
+        let (stream, continuation) = AsyncStream<Received>.makeStream()
+        state.withLock { state in
+            state.sent.append(
+                FakeFetcher.Sent(
+                    url: request.url(), token: bearer.token, method: request.method()))
+            state.answers.append(continuation)
+            if let fallback = state.fallback {
+                continuation.yield(fallback)
+            }
+        }
+        entered.continuation.yield()
+        for await received in stream {
+            return received
+        }
+        throw URLError(.cancelled)
+    }
+}
+
 /// The URL of the origin most tests connect to.
 private let example = "https://nvr.example:8443/"
 
@@ -177,6 +234,11 @@ private struct Fixture {
     /// The audio that the sounds of the tiles of the connection take.
     let session = CountingSession()
     private let suite = "irisd-test-\(UUID())"
+    /// What downloads the exports of the playbacks of the connection.
+    let downloader = FakeDownloader()
+    /// Where the exports of the connection keep their files.
+    let exports = FileManager.default.temporaryDirectory
+        .appendingPathComponent("iris-connection-tests-\(UUID().uuidString)")
 
     /// Makes a connection whose fetcher gives `answers` and whose probe reports `events`.
     /// The sessions of its tiles give `live`, and then wait.
@@ -188,7 +250,8 @@ private struct Fixture {
         defaults = try #require(UserDefaults(suiteName: suite))
         connection = Connection(
             fetcher: fetcher, store: store, probe: probe, defaults: defaults,
-            sockets: ScriptedSockets(live, record: record, held: true), session: session)
+            sockets: ScriptedSockets(live, record: record, held: true), session: session,
+            downloader: downloader, exports: exports)
     }
 
     /// Removes what the fixture wrote to its defaults.
@@ -249,6 +312,30 @@ private struct Fixture {
     defer { fixture.clear() }
     await fixture.connect()
     #expect(fixture.defaults.string(forKey: "irisd.origin") == example)
+}
+
+@MainActor @Test func aTypedBearerIsSavedBeforeTheDaemonAnswers() async throws {
+    let fixture = try Fixture([.refused(401)])
+    defer { fixture.clear() }
+    await fixture.connect(bearer: "typed-sentinel")
+    #expect(fixture.store.bearers == [example: Bearer("typed-sentinel")])
+    #expect(fixture.defaults.string(forKey: "irisd.origin") == example)
+}
+
+@MainActor @Test func aRefusedBearerThatWasTypedReplacesTheSavedOne() async throws {
+    let fixture = try Fixture([.refused(401)])
+    defer { fixture.clear() }
+    try fixture.keep("old-sentinel", for: example)
+    await fixture.connect(bearer: "typed-sentinel")
+    #expect(fixture.store.bearers == [example: Bearer("typed-sentinel")])
+}
+
+@MainActor @Test func anOriginIsRememberedWhenTheDaemonDoesNotAnswer() async throws {
+    let fixture = try Fixture([.failure(.timedOut)])
+    defer { fixture.clear() }
+    await fixture.connect(bearer: "typed-sentinel")
+    #expect(fixture.defaults.string(forKey: "irisd.origin") == example)
+    #expect(fixture.store.bearers == [example: Bearer("typed-sentinel")])
 }
 
 @MainActor @Test func aRememberedOriginFillsTheField() throws {
@@ -507,6 +594,16 @@ private struct Fixture {
     defer { fixture.clear() }
     fixture.defaults.set(example, forKey: "irisd.origin")
     await fixture.connection.resume()
+    #expect(fixture.fetcher.sent == [])
+}
+
+@MainActor @Test func aKeychainThatRefusesAReadAtLaunchIsShown() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    fixture.defaults.set(example, forKey: "irisd.origin")
+    fixture.store.refuse(with: -34018)
+    await fixture.connection.resume()
+    #expect(fixture.connection.phase == .refused(.keychain(status: -34018)))
     #expect(fixture.fetcher.sent == [])
 }
 
@@ -851,6 +948,70 @@ private func noHandoff() throws -> URL {
     fixture.connection.signOut()
 }
 
+@MainActor @Test func aGridMadeWhileTheSceneIsInTheBackgroundRunsNoTile() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    fixture.connection.moved(to: .background)
+    await fixture.connect()
+    let grid = try #require(fixture.connection.grid)
+    grid.appeared("cam1")
+    #expect(grid.tiles.map(\.view.phase) == [.idle])
+}
+
+@MainActor @Test func aGridMadeInTheBackgroundRunsItsTilesOnceTheSceneIsActive() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    fixture.connection.moved(to: .background)
+    await fixture.connect()
+    let grid = try #require(fixture.connection.grid)
+    grid.appeared("cam1")
+    fixture.connection.moved(to: .active)
+    #expect(grid.tiles.map(\.view.phase) == [.connecting])
+}
+
+@MainActor @Test func aConnectionTellsItsGridOfTheScene() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    await fixture.connect()
+    let grid = try #require(fixture.connection.grid)
+    grid.appeared("cam1")
+    #expect(grid.tiles.map(\.view.phase) == [.connecting])
+    fixture.connection.moved(to: .background)
+    #expect(grid.tiles.map(\.view.phase) == [.idle])
+}
+
+@MainActor @Test func anInactiveSceneLeavesAGridMadeLaterActive() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    fixture.connection.moved(to: .inactive)
+    await fixture.connect()
+    let grid = try #require(fixture.connection.grid)
+    grid.appeared("cam1")
+    #expect(grid.tiles.map(\.view.phase) == [.connecting])
+}
+
+@MainActor @Test func aGridMadeWhileTheSceneComesBackThroughInactiveRunsNoTile() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    fixture.connection.moved(to: .background)
+    fixture.connection.moved(to: .inactive)
+    await fixture.connect()
+    let grid = try #require(fixture.connection.grid)
+    grid.appeared("cam1")
+    #expect(grid.tiles.map(\.view.phase) == [.idle])
+}
+
+@MainActor @Test func aGridMadeAfterTheSceneCameBackRunsItsTiles() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    fixture.connection.moved(to: .background)
+    fixture.connection.moved(to: .active)
+    await fixture.connect()
+    let grid = try #require(fixture.connection.grid)
+    grid.appeared("cam1")
+    #expect(grid.tiles.map(\.view.phase) == [.connecting])
+}
+
 @MainActor @Test func aRefusedConnectionHasNoGrid() async throws {
     let fixture = try Fixture([.refused(401)])
     defer { fixture.clear() }
@@ -979,7 +1140,7 @@ private let silent = Camera(id: "cam2", name: "Yard", provisioned: false, hasAud
     return layer.sampleBufferRenderer.timebase.rate
 }
 
-@MainActor @Test func theClockOfAPictureIsStoppedBeforeItsSoundPlays() async throws {
+@MainActor @Test func theClockOfAPictureIsStoppedBeforeItsFirstFrame() async throws {
     let fixture = try Fixture()
     defer { fixture.clear() }
     await fixture.connect()
@@ -1051,6 +1212,60 @@ private let silent = Camera(id: "cam2", name: "Yard", provisioned: false, hasAud
     #expect(playback.phase == .idle)
 }
 
+/// A playback of the fixture whose marks are a second apart, with its export run to its end.
+@MainActor private func exported(of fixture: Fixture) async throws -> Playback {
+    let playback = try await openedRecordings(of: fixture)
+    playback.markInUs = 10_000_000
+    playback.markOutUs = 11_000_000
+    playback.exportMarked()
+    await playback.export.settled()
+    return playback
+}
+
+@MainActor @Test func theExportOfAConnectionIsAskedAtItsOriginWithItsBearer() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    _ = try await exported(of: fixture)
+    let url = "https://nvr.example:8443/api/cameras/cam1/export.mp4?from=10000000&to=11000000"
+    #expect(fixture.downloader.asked.map(\.url) == [url])
+    #expect(fixture.downloader.asked.map(\.token) == ["sentinel-token"])
+}
+
+@MainActor @Test func theExportOfAConnectionIsKeptInItsDirectory() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    let playback = try await exported(of: fixture)
+    guard case .done(let file) = playback.export.phase else {
+        Issue.record("the export showed \(playback.export.phase)")
+        return
+    }
+    #expect(file.path.hasPrefix(fixture.exports.path + "/"))
+}
+
+@MainActor @Test func aConnectionThatSignedOutKeepsNoExport() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    let playback = try await exported(of: fixture)
+    fixture.connection.signOut()
+    #expect(playback.export.phase == .idle)
+    #expect(!FileManager.default.fileExists(atPath: fixture.exports.path))
+}
+
+@MainActor @Test func theStripOfAConnectionAsksItsKeyframesAtItsOriginWithItsBearer() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    let playback = try await openedRecordings(of: fixture)
+    let before = fixture.fetcher.sent.count
+    playback.thumbnails.load(
+        window: try TimeWindow(fromUs: 0, toUs: 120_000_000),
+        segments: [Segment(start: 110_000_000, end: 120_000_000, sealed: true)])
+    await playback.thumbnails.settled()
+    let asked = fixture.fetcher.sent.dropFirst(before)
+    let url = "https://nvr.example:8443/api/streams/cam1/main/keyframe?t=115000000"
+    #expect(asked.map(\.url) == [url])
+    #expect(asked.map(\.token) == ["sentinel-token"])
+}
+
 @MainActor @Test func aConnectionThatIsSignedOutMakesNoPlayback() throws {
     let fixture = try Fixture()
     defer { fixture.clear() }
@@ -1062,4 +1277,301 @@ private let silent = Camera(id: "cam2", name: "Yard", provisioned: false, hasAud
     defer { fixture.clear() }
     await fixture.connect()
     #expect(fixture.connection.playback(of: front) == nil)
+}
+
+@MainActor @Test func aTileOfTheGridOfAConnectionOffersNoPictureInPicture() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    await fixture.connect()
+    let tile = try #require(fixture.connection.tile(for: front, kind: .sub))
+    #expect(!tile.pictureInPicture.isOffered)
+}
+
+#if os(macOS)
+    @MainActor @Test func aFocusedTileOfAConnectionOffersPictureInPictureOnAMac() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clear() }
+        await fixture.connect()
+        let tile = try #require(fixture.connection.tile(for: front, kind: .main))
+        #expect(tile.pictureInPicture.isOffered)
+    }
+
+    @MainActor @Test func thePlaybackOfAConnectionOffersPictureInPictureOnAMac() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clear() }
+        await fixture.connect()
+        let playback = try #require(fixture.connection.playback(of: front))
+        #expect(playback.pictureInPicture.isOffered)
+    }
+#endif
+
+@MainActor @Test func theSearchOfAConnectionAsksAtItsOriginWithItsBearer() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    await fixture.connect()
+    let discovery = try #require(fixture.connection.discovery())
+    await discovery.search()
+    let asked = try #require(fixture.fetcher.sent.last)
+    #expect(asked.url == "https://nvr.example:8443/api/onvif/devices?wait_ms=3000")
+    #expect(asked.token == "sentinel-token")
+}
+
+@MainActor @Test func aConnectionThatIsSignedOutMakesNoSearch() throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    #expect(fixture.connection.discovery() == nil)
+}
+
+/// A camera that the API added, as the fixture's daemon answers its addition.
+private let garage = #"{"id":"cam8","name":"Garage","provisioned":true}"#
+
+/// The request that lists the cameras of the fixture's daemon.
+private let listing = FakeFetcher.Sent(url: example + "api/cameras", token: "sentinel-token")
+
+@MainActor @Test func aSignedOutConnectionHasNoFormToAddACamera() throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    #expect(fixture.connection.addCamera() == nil)
+}
+
+@MainActor @Test func aConnectionWithCamerasHasAFormToAddOne() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    await fixture.connect()
+    let found = DiscoveredDevice(
+        endpoint: "urn:uuid:1", host: "192.0.2.5", port: 8443, https: true, name: "Garage",
+        hardware: nil, location: nil)
+    #expect(fixture.connection.addCamera()?.device == nil)
+    #expect(fixture.connection.addCamera(picking: found)?.device == found)
+}
+
+@MainActor @Test func aCameraAddedThroughTheFormIsListedAgain() async throws {
+    let fixture = try Fixture([.cameras, .answer(201, garage)])
+    defer { fixture.clear() }
+    await fixture.connect()
+    let before = try #require(fixture.connection.grid)
+    let form = try #require(fixture.connection.addCamera())
+    form.id = "cam8"
+    form.name = "Garage"
+    form.rtspUrl = "rtsp://192.0.2.9/live"
+    form.username = "viewer"
+    form.password = "a-sentinel-password"
+    await form.add()
+    let adding = FakeFetcher.Sent(
+        url: example + "api/cameras", token: "sentinel-token", method: "POST")
+    #expect(fixture.fetcher.sent == [listing, adding, listing])
+    #expect(fixture.connection.phase == .cameras([front]))
+    #expect(fixture.connection.grid !== before)
+}
+
+@MainActor @Test func aRemovedCameraIsFollowedByTheListOfTheDaemon() async throws {
+    let fixture = try Fixture([.cameras, .answer(204, "")])
+    defer { fixture.clear() }
+    await fixture.connect()
+    let refusal = await fixture.connection.remove(front)
+    let removing = FakeFetcher.Sent(
+        url: example + "api/cameras/cam1", token: "sentinel-token", method: "DELETE")
+    #expect(refusal == nil && fixture.fetcher.sent == [listing, removing, listing])
+    #expect(fixture.connection.phase == .cameras([front]))
+}
+
+@MainActor @Test func aListFollowedByTheListAfterARemovalSetsNothing() async throws {
+    let fetcher = HeldAnswerFetcher()
+    let suite = "irisd-test-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let connection = Connection(
+        fetcher: fetcher, store: MemoryStore(), probe: ScriptedProbe(), defaults: defaults)
+    let list = #"[{"id":"cam1","name":"Front","provisioned":false,"has_audio":true}]"#
+    func answer(_ body: String) -> Received {
+        Received(
+            head: AnswerHead(
+                status: 200, contentType: "application/json",
+                finalUrl: example + "api/cameras"),
+            body: Data(body.utf8))
+    }
+    connection.originText = example
+    let connecting = Task { await connection.connect(bearerText: "sentinel-token") }
+    await fetcher.waitUntilEntered()
+    fetcher.answer(at: 0, with: answer(list))
+    await connecting.value
+    #expect(connection.phase == .cameras([front]))
+
+    let removing = Task { await connection.remove(front) }
+    await fetcher.waitUntilEntered()
+    fetcher.answer(
+        at: 1,
+        with: Received(
+            head: AnswerHead(
+                status: 204, contentType: nil, finalUrl: example + "api/cameras/cam1"),
+            body: nil))
+    await fetcher.waitUntilEntered()
+    let resuming = Task { await connection.resume() }
+    await fetcher.waitUntilEntered()
+    fetcher.answer(at: 3, with: answer(list))
+    await resuming.value
+    #expect(connection.phase == .cameras([front]))
+    fetcher.answer(at: 2, with: answer("[]"))
+    _ = await removing.value
+    #expect(connection.phase == .cameras([front]))
+}
+
+@MainActor @Test func aSignOutThatTheKeychainRefusesStaysShownAfterARemoval() async throws {
+    let fetcher = HeldAnswerFetcher()
+    let suite = "irisd-test-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = MemoryStore()
+    let connection = Connection(
+        fetcher: fetcher, store: store, probe: ScriptedProbe(), defaults: defaults)
+    let list = #"[{"id":"cam1","name":"Front","provisioned":false,"has_audio":true}]"#
+    func answer(_ body: String) -> Received {
+        Received(
+            head: AnswerHead(
+                status: 200, contentType: "application/json",
+                finalUrl: example + "api/cameras"),
+            body: Data(body.utf8))
+    }
+    connection.originText = example
+    let connecting = Task { await connection.connect(bearerText: "sentinel-token") }
+    await fetcher.waitUntilEntered()
+    fetcher.answer(at: 0, with: answer(list))
+    await connecting.value
+    #expect(connection.phase == .cameras([front]))
+
+    let removing = Task { await connection.remove(front) }
+    await fetcher.waitUntilEntered()
+    store.refuse(with: -25308)
+    connection.signOut()
+    fetcher.answerLaterRequests(with: answer(list))
+    fetcher.answer(
+        at: 1,
+        with: Received(
+            head: AnswerHead(
+                status: 204, contentType: nil, finalUrl: example + "api/cameras/cam1"),
+            body: nil))
+    _ = await removing.value
+    #expect(connection.phase == .refused(.keychain(status: -25308)))
+    #expect(fetcher.sent.count == 2)
+}
+
+@MainActor @Test func aRemovalThatASignOutFollowedListsNothing() async throws {
+    let fetcher = HeldAnswerFetcher()
+    let suite = "irisd-test-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let connection = Connection(
+        fetcher: fetcher, store: MemoryStore(), probe: ScriptedProbe(), defaults: defaults)
+    let list = #"[{"id":"cam1","name":"Front","provisioned":false,"has_audio":true}]"#
+    func answer(_ body: String) -> Received {
+        Received(
+            head: AnswerHead(
+                status: 200, contentType: "application/json",
+                finalUrl: example + "api/cameras"),
+            body: Data(body.utf8))
+    }
+    connection.originText = example
+    let connecting = Task { await connection.connect(bearerText: "sentinel-token") }
+    await fetcher.waitUntilEntered()
+    fetcher.answer(at: 0, with: answer(list))
+    await connecting.value
+    #expect(connection.phase == .cameras([front]))
+
+    let removing = Task { await connection.remove(front) }
+    await fetcher.waitUntilEntered()
+    connection.signOut()
+    fetcher.answer(
+        at: 1,
+        with: Received(
+            head: AnswerHead(
+                status: 204, contentType: nil, finalUrl: example + "api/cameras/cam1"),
+            body: nil))
+    _ = await removing.value
+    #expect(connection.phase == .signedOut)
+    #expect(fetcher.sent.count == 2)
+}
+
+@MainActor @Test func theViewsOfARemovedCameraCloseWithTheGridBefore() async throws {
+    let fixture = try Fixture([.cameras, .answer(204, "")])
+    defer { fixture.clear() }
+    let grid = try await shownGrid(of: fixture)
+    grid.focus("cam1")
+    _ = await fixture.connection.remove(front)
+    let fresh = try #require(fixture.connection.grid)
+    #expect(fresh !== grid && grid.tiles.map(\.view.phase) == [.idle])
+    #expect(grid.focused == nil && fresh.focused == nil)
+}
+
+@MainActor @Test func aRemovalThatTheDaemonRefusesLeavesTheListAsItIs() async throws {
+    let fixture = try Fixture([.cameras, .refused(403)])
+    defer { fixture.clear() }
+    await fixture.connect()
+    let grid = try #require(fixture.connection.grid)
+    let refusal = await fixture.connection.remove(front)
+    guard case .refused(let text) = refusal else {
+        Issue.record("the refusal is \(String(describing: refusal))")
+        return
+    }
+    #expect(text.contains("403") && fixture.fetcher.sent.count == 2)
+    #expect(fixture.connection.grid === grid)
+}
+
+@MainActor @Test func aRemovalThatIsNotAnsweredLeavesTheListAsItIs() async throws {
+    let fixture = try Fixture([.cameras, .failure(.timedOut)])
+    defer { fixture.clear() }
+    await fixture.connect()
+    // The refusal names the origin that was asked, whatever the field holds since.
+    fixture.connection.originText = "https://other.example"
+    let refusal = await fixture.connection.remove(front)
+    #expect(refusal == .notAnswering(origin: example) && fixture.fetcher.sent.count == 2)
+    #expect(fixture.connection.phase == .cameras([front]))
+}
+
+@MainActor @Test func aSignedOutConnectionRemovesNothing() async throws {
+    let fixture = try Fixture()
+    defer { fixture.clear() }
+    let refusal = await fixture.connection.remove(front)
+    #expect(refusal == nil && fixture.fetcher.sent.isEmpty)
+}
+
+/// The first messages of a session of a picture: its init segment and a sync frame.
+private let firstFrame: [LiveReceived] = [
+    .message(LiveBytes.decodableHevcInit), .message(LiveBytes.syncFragment),
+]
+
+/// Starts `tile`, waits for its first frame, and says whether its picture then runs on a
+/// clock, as a picture that is held does. A picture shown on arrival runs on none.
+@MainActor private func runsOnAClock(_ tile: LiveTile) async throws -> Bool {
+    tile.view.start()
+    defer { tile.view.stop() }
+    for _ in 0..<300 where tile.view.phase != .live {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(tile.view.phase == .live)
+    let layer = try #require(tile.layer as? AVSampleBufferDisplayLayer)
+    return layer.sampleBufferRenderer.timebase.rate == 1
+}
+
+@MainActor @Test func theFocusedViewOfACameraWithoutSoundHoldsItsPicture() async throws {
+    let fixture = try Fixture(live: [firstFrame])
+    defer { fixture.clear() }
+    await fixture.connect()
+    let tile = try #require(fixture.connection.tile(for: silent, kind: .main))
+    #expect(try await runsOnAClock(tile))
+}
+
+@MainActor @Test func theFocusedViewOfACameraWithSoundHoldsItsPictureBeforeTheSound() async throws {
+    let fixture = try Fixture(live: [firstFrame])
+    defer { fixture.clear() }
+    await fixture.connect()
+    let tile = try #require(fixture.connection.tile(for: front, kind: .main))
+    #expect(try await runsOnAClock(tile))
+}
+
+@MainActor @Test func aTileOfTheGridShowsItsPictureOnArrival() async throws {
+    let fixture = try Fixture(live: [firstFrame])
+    defer { fixture.clear() }
+    await fixture.connect()
+    let tile = try #require(fixture.connection.tile(for: silent, kind: .sub))
+    #expect(try await !runsOnAClock(tile))
 }

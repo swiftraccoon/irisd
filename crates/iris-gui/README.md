@@ -98,7 +98,8 @@ provisioning implement the Linux client described in `docs/research/06-clients.m
   the mark of one already kept; retained events draw as taller white marks on the
   timeline and are named "(kept)" after a seek.
 - Export from the playback view: "Mark in" and "Mark out" set the range at the playhead
-  (drawn on the timeline, and cleared when another window opens), "Export" asks for a file with
+  (drawn on the timeline, and cleared when another window opens). The two marks make a range
+  by `iris_client::playback::export_window`. "Export" asks for a file with
   the system save dialog and streams the range's export into it, with the bytes written so
   far in the status line: `/api/cameras/{camera}/export.mp4` for the main stream, which holds
   the camera's recorded audio as a second track, and `/api/streams/{camera}/{kind}/export.mp4`
@@ -139,8 +140,12 @@ provisioning implement the Linux client described in `docs/research/06-clients.m
   `HttpRequest::body_to_read` asks for, given the answer's head. It hands the answer to the call's
   check, which decodes and validates it before the viewer uses it. A keyframe's 404, a keyframe
   or an export of another media type, and a removal's 204 are answered from the head, with no
-  read of the body. An export's body streams to its file after its head passes. The Add camera
-  form refuses a stream URL by the same rule as a lookup's answer (`rtsp_url_problem`).
+  read of the body. An export's body streams to its file after its head passes.
+- The rules of the Add camera form, from `iris_client::forms`. `camera_from_form` gives what
+  the form as typed sends, and `stream_request` the stream lookup of the picked camera or of
+  the typed host. `stream_fill` gives the URLs that the profiles fill, `port_for_scheme` the
+  port that follows the HTTPS box, and `device_label` the label of a discovered camera. The
+  viewer shows the words of a `FormProblem` in the form.
 - The playlist rules, from `iris_client::vod` (`crates/iris-client`): the `#IRIS-FRAGMENT`
   timing and the rewrite to absolute API-origin references under the tag allow-list, which the
   `vod_playlist` fuzz target covers.
@@ -209,7 +214,9 @@ provisioning implement the Linux client described in `docs/research/06-clients.m
   and reconnects after 2 s with an init segment and sync frame. The runtime stays unblocked and no
   arbitrary byte chunks are discarded. A 1009 close or a message above the ceiling puts the tile in
   a labelled oversized state and retries after 2 s, doubling to 60 s, until the feed delivers video
-  again. That is the policy of `iris_client::live::Reconnect`, whose `FeedEvent`s the tile shows.
+  again. A failed session puts the tile in a labelled failed state with the reason and the retry,
+  until the feed delivers video again. That is the policy of `iris_client::live::Reconnect`, whose
+  `FeedEvent`s the tile shows.
   Playback hands `playbin3` the same `glupload ! glcolorconvert ! gtk4paintablesink` bin as its
   video sink.
 - Playback's widget callbacks hold weak references to the view, so closing and dropping
@@ -300,7 +307,7 @@ request with its Authorization header.
   snapshot URI resolution, and private snapshot lifetime. They cover the API URL rules (scheme,
   userinfo, path, plain HTTP), the whole text of the userinfo and plain-HTTP refusals, and
   `--token` handling. They cover the option ranges and kinds, the start view for a listed or
-  unlisted `--focus`, the Add camera form's validation, and the stream lookup request. They show
+  unlisted `--focus`. The rules of the Add camera form are tested in `iris-client`. They show
   a broad trace filter that keeps the WebSocket handshake's Authorization out of the logs. They
   show a pairing that sets both pads from the sound's first fragment on, once, and a source that
   tells its pacer of each payload and of a fresh byte stream. They check a source's queue and

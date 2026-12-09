@@ -12,6 +12,7 @@ import QuartzCore
 @MainActor
 final class AVRecordedPlayer: RecordedPlayer {
     let layer: CALayer
+    let floating: (any Floating)?
 
     private let player = AVPlayer()
     private let session: any AudioSession
@@ -26,6 +27,7 @@ final class AVRecordedPlayer: RecordedPlayer {
         let layer = AVPlayerLayer(player: player)
         layer.videoGravity = .resizeAspect
         self.layer = layer
+        floating = IrisKit.floating(over: layer)
     }
 
     /// The place of the player, once its item is ready and the place is a time.

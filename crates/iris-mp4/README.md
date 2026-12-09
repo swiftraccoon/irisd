@@ -41,7 +41,10 @@ init segment, for a client and the replay server. It sits at the centre of the r
   and `export::with_edit_lists` splices an edit list into each track of an init segment; the
   two make the audio track of a two-track export. `export::trim_fragment_start` cuts the
   start of a fragment whose samples are all sync samples at a sample boundary, which is how
-  an export starts its sound (`docs/research/13-audio.md` §9).
+  an export starts its sound (`docs/research/13-audio.md` §9). `export::first_edit` reads
+  the edit of the first track back from an init segment: where its presentation starts and
+  how long it lasts. A viewer compares that length with the fragments of a file it
+  downloaded. The bytes come from the network, and the function is fuzzed.
 - `reader::parse_fragment` — one fragment held in memory, with its sample tables, for a
   serving path that has read it out of a file (the keyframe resource).
 - `reader::scan`, `reader::scan_with_limit`, `ScanOptions`, `ScanReport`, `FragmentInfo`, and

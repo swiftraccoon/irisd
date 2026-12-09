@@ -165,6 +165,10 @@ fn scaled(duration: Duration, numerator: i64, denominator: i64) -> Duration {
 
 /// Replay behaviour shared by all sessions.
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each fault switch is one independent replay setting"
+)]
 pub struct Options {
     /// Largest RTP packet, header included.
     pub mtu: usize,
@@ -179,6 +183,16 @@ pub struct Options {
     pub stall_after: Option<Duration>,
     /// Length of the stall.
     pub stall_for: Duration,
+    /// Through the stall of `stall_after`, the sender reports go on at
+    /// `report_interval`, as from a camera whose picture stops while its
+    /// session lives. No video is sent during the stall, and no sound unless
+    /// `stall_sound` sets it.
+    pub stall_reports: bool,
+    /// Through the stall of `stall_after`, the sound goes on at its own pace,
+    /// as from a camera whose picture alone stops. It has an effect only with
+    /// `audio_sample_rate` and a client that set the sound up, and no video is
+    /// sent during the stall.
+    pub stall_sound: bool,
     /// How packets reach the socket.
     pub delivery: Delivery,
     /// The RTP timestamp of the first frame of every session; a value drawn
@@ -227,6 +241,8 @@ impl Default for Options {
             drop_every: None,
             stall_after: None,
             stall_for: Duration::from_secs(10),
+            stall_reports: false,
+            stall_sound: false,
             delivery: Delivery::PerPacket,
             base_rtp: None,
             audio_sample_rate: None,
@@ -1210,6 +1226,107 @@ fn append_reports(
     Ok(())
 }
 
+/// Waits out a stall of `options.stall_for`, sending the sender reports due
+/// through it when `stall_reports` is set and, when `stall_sound` is set,
+/// the sound due at its own pace; `false` when the connection is gone.
+async fn wait_through_stall(
+    options: &Options,
+    tx: &mpsc::Sender<Outgoing>,
+    video: (&Packetizer, RtpTimestamp, InterleavedChannels),
+    mut audio: Option<&mut AudioPlayer>,
+    clocks: Clocks,
+    reports: &mut Reports,
+    start: (Instant, WallUs),
+    period: Duration,
+) -> bool {
+    let until = Instant::now() + options.stall_for;
+    loop {
+        if options.stall_reports
+            && let Some(at) = reports.due(options.report_interval, start, period)
+        {
+            let mut out = Vec::new();
+            if let Err(error) = append_reports(&mut out, video, audio.as_deref(), clocks, at) {
+                warn!(%error, "sender report framing failed");
+                return false;
+            }
+            if tx.send(Outgoing::Media(out)).await.is_err() {
+                return false;
+            }
+        }
+        if options.stall_sound
+            && let Some(audio) = audio.as_mut()
+        {
+            let elapsed = fast_clock(
+                Instant::now().duration_since(start.0),
+                clocks.camera_fast_ppm,
+            );
+            if !audio.send_due(elapsed, tx).await {
+                return false;
+            }
+        }
+        let now = Instant::now();
+        if now >= until {
+            break;
+        }
+        let mut wait = until.saturating_duration_since(now);
+        if options.stall_reports {
+            let next = reports
+                .last
+                .map_or(now, |last| last + options.report_interval);
+            wait = wait.min(next.saturating_duration_since(now));
+        }
+        if options.stall_sound {
+            wait = wait.min(Duration::from_millis(20));
+        }
+        tokio::time::sleep(wait).await;
+    }
+    true
+}
+
+/// Sends one frame's packets, paced by its decode time, appending them to
+/// `out`; `false` when the connection is gone.
+async fn send_packets<I>(
+    options: &Options,
+    tx: &mpsc::Sender<Outgoing>,
+    channels: InterleavedChannels,
+    out: &mut Vec<u8>,
+    packets: I,
+    due: Instant,
+    frame_ticks: Ticks,
+    packet_index: &mut u64,
+) -> bool
+where
+    I: Iterator<Item = Vec<u8>> + ExactSizeIterator,
+{
+    let count = packets.len();
+    for (i, packet) in packets.enumerate() {
+        *packet_index += 1;
+        if options
+            .drop_every
+            .is_some_and(|n| packet_index.is_multiple_of(n.get()))
+        {
+            continue;
+        }
+        if options.delivery == Delivery::Paced && i > 0 {
+            let Some(packet_due) = packet_due(due, frame_ticks, i, count) else {
+                warn!("paced packet deadline exceeds the pacing clock");
+                return false;
+            };
+            tokio::time::sleep_until(packet_due.into()).await;
+        }
+        if let Err(error) = rtp::interleave(out, channels.rtp, &packet) {
+            warn!(%error, "RTP framing failed");
+            return false;
+        }
+        if options.delivery != Delivery::Burst
+            && tx.send(Outgoing::Media(mem::take(out))).await.is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Sends the media paced by its decode times until the connection goes away.
 async fn play(
     media: Arc<Media>,
@@ -1242,7 +1359,26 @@ async fn play(
             {
                 stalled = true;
                 info!(secs = options.stall_for.as_secs_f64(), "stalling");
-                tokio::time::sleep(options.stall_for).await;
+                if options.stall_reports || options.stall_sound {
+                    let period = frame.duration.to_duration().unwrap_or_default();
+                    let video = (&packetizer, base_rtp, channels);
+                    if !wait_through_stall(
+                        &options,
+                        &tx,
+                        video,
+                        audio.as_mut(),
+                        clocks,
+                        &mut reports,
+                        (start, start_wall),
+                        period,
+                    )
+                    .await
+                    {
+                        return;
+                    }
+                } else {
+                    tokio::time::sleep(options.stall_for).await;
+                }
             }
             tokio::time::sleep_until(due.into()).await;
             let camera_elapsed = ticks.to_duration().unwrap_or(Duration::MAX);
@@ -1271,31 +1407,19 @@ async fn play(
                     return;
                 }
             };
-            let count = packets.len();
-            for (i, packet) in packets.into_iter().enumerate() {
-                packet_index += 1;
-                if options
-                    .drop_every
-                    .is_some_and(|n| packet_index.is_multiple_of(n.get()))
-                {
-                    continue;
-                }
-                if options.delivery == Delivery::Paced && i > 0 {
-                    let Some(packet_due) = packet_due(due, frame.duration, i, count) else {
-                        warn!("paced packet deadline exceeds the pacing clock");
-                        return;
-                    };
-                    tokio::time::sleep_until(packet_due.into()).await;
-                }
-                if let Err(error) = rtp::interleave(&mut out, channels.rtp, &packet) {
-                    warn!(%error, "RTP framing failed");
-                    return;
-                }
-                if options.delivery != Delivery::Burst
-                    && tx.send(Outgoing::Media(mem::take(&mut out))).await.is_err()
-                {
-                    return;
-                }
+            if !send_packets(
+                &options,
+                &tx,
+                channels,
+                &mut out,
+                packets,
+                due,
+                frame.duration,
+                &mut packet_index,
+            )
+            .await
+            {
+                return;
             }
             if !out.is_empty() && tx.send(Outgoing::Media(out)).await.is_err() {
                 return;
@@ -2548,6 +2672,196 @@ mod tests {
         writes
     }
 
+    /// The writes one pass of `media` produces under `options`, with the
+    /// sound stream set up on channels 2 and 3.
+    async fn one_pass_with_audio(media: Arc<Media>, options: Options) -> Vec<(Instant, Vec<u8>)> {
+        let (tx, mut rx) = mpsc::channel(64);
+        let options = Arc::new(Options {
+            repeat: false,
+            ..options
+        });
+        let player = tokio::spawn(play(
+            media,
+            options,
+            tx,
+            Packetizer::new(Ssrc::new(1), 100),
+            RtpTimestamp::new(0),
+            InterleavedChannels { rtp: 0, rtcp: 1 },
+            Some(InterleavedChannels { rtp: 2, rtcp: 3 }),
+        ));
+        let mut writes = Vec::new();
+        while let Some(frame) = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("the player finishes one pass")
+        {
+            let Outgoing::Media(bytes) = frame else {
+                panic!("the player sends media only");
+            };
+            writes.push((Instant::now(), bytes));
+        }
+        player.await.unwrap();
+        writes
+    }
+
+    /// Twenty-four frames of video, one 3,000-tick frame apart, each holding
+    /// the same sync frame's bytes.
+    fn audio_media() -> Arc<Media> {
+        let mut data = Vec::new();
+        let mut frames = Vec::new();
+        for index in 0..24u64 {
+            let offset = data.len();
+            data.extend_from_slice(&[0, 0, 0, 3, 0x26, 0x01, 0xaa]);
+            frames.push(Frame {
+                offset,
+                len: 7,
+                duration: Ticks::new(3_000),
+                decode_time: Ticks::new(index * 3_000),
+                is_sync: index == 0,
+            });
+        }
+        Arc::new(Media::for_tests(
+            Bytes::from(data),
+            vec![vec![0x40, 0x01], vec![0x42, 0x01], vec![0x44, 0x01]],
+            frames,
+            Ticks::new(72_000),
+        ))
+    }
+
+    /// The channel-`channel` packets in `writes`, with each packet's arrival.
+    fn packets_on(writes: &[(Instant, Vec<u8>)], channel: u8) -> Vec<(Instant, Vec<u8>)> {
+        let mut packets = Vec::new();
+        for (instant, bytes) in writes {
+            let mut rest = bytes.as_slice();
+            while let [b'$', packet_channel, high, low, tail @ ..] = rest {
+                let len = usize::from(u16::from_be_bytes([*high, *low]));
+                let (packet, after) = tail.split_at(len);
+                if *packet_channel == channel {
+                    packets.push((*instant, packet.to_vec()));
+                }
+                rest = after;
+            }
+        }
+        packets
+    }
+
+    /// The RTCP packets before the first RTP packet of video in `writes`.
+    fn rtcp_before_video(writes: &[(Instant, Vec<u8>)]) -> usize {
+        let mut reports = 0;
+        for (_, bytes) in writes {
+            let mut rest = bytes.as_slice();
+            while let [b'$', channel, high, low, tail @ ..] = rest {
+                let len = usize::from(u16::from_be_bytes([*high, *low]));
+                let (_, after) = tail.split_at(len);
+                if *channel == 0 {
+                    return reports;
+                }
+                if *channel == 1 || *channel == 3 {
+                    reports += 1;
+                }
+                rest = after;
+            }
+        }
+        reports
+    }
+
+    /// The RTP sequence numbers of the sound packets in `writes`.
+    fn sound_sequences(writes: &[(Instant, Vec<u8>)]) -> Vec<u16> {
+        packets_on(writes, 2)
+            .into_iter()
+            .map(|(_, packet)| u16::from_be_bytes([packet[2], packet[3]]))
+            .collect()
+    }
+
+    /// The RTP sequence numbers of the sound packets before the first RTP
+    /// packet of video in `writes`.
+    fn sound_sequences_before_video(writes: &[(Instant, Vec<u8>)]) -> Vec<u16> {
+        let mut sequences = Vec::new();
+        for (_, bytes) in writes {
+            let mut rest = bytes.as_slice();
+            while let [b'$', channel, high, low, tail @ ..] = rest {
+                let len = usize::from(u16::from_be_bytes([*high, *low]));
+                let (packet, after) = tail.split_at(len);
+                if *channel == 0 {
+                    return sequences;
+                }
+                if *channel == 2 {
+                    sequences.push(u16::from_be_bytes([packet[2], packet[3]]));
+                }
+                rest = after;
+            }
+        }
+        sequences
+    }
+
+    /// The writes holding sound before the first RTP packet of video in `writes`.
+    fn sound_writes_before_video(writes: &[(Instant, Vec<u8>)]) -> usize {
+        let mut writes_with_sound = 0;
+        for (_, bytes) in writes {
+            let mut rest = bytes.as_slice();
+            let mut holds_sound = false;
+            while let [b'$', channel, high, low, tail @ ..] = rest {
+                let len = usize::from(u16::from_be_bytes([*high, *low]));
+                let (_, after) = tail.split_at(len);
+                if *channel == 0 {
+                    return writes_with_sound + usize::from(holds_sound);
+                }
+                if *channel == 2 {
+                    holds_sound = true;
+                }
+                rest = after;
+            }
+            writes_with_sound += usize::from(holds_sound);
+        }
+        writes_with_sound
+    }
+
+    /// The sound packets after the first RTP packet of video in `writes`.
+    fn sound_after_video(writes: &[(Instant, Vec<u8>)]) -> usize {
+        let mut sound = 0;
+        let mut video = false;
+        for (_, bytes) in writes {
+            let mut rest = bytes.as_slice();
+            while let [b'$', channel, high, low, tail @ ..] = rest {
+                let len = usize::from(u16::from_be_bytes([*high, *low]));
+                let (_, after) = tail.split_at(len);
+                if *channel == 0 {
+                    video = true;
+                }
+                if video && *channel == 2 {
+                    sound += 1;
+                }
+                rest = after;
+            }
+        }
+        sound
+    }
+
+    /// The arrival of the first sound packet in `writes`.
+    fn first_sound_arrival(writes: &[(Instant, Vec<u8>)]) -> Option<Instant> {
+        packets_on(writes, 2)
+            .into_iter()
+            .map(|(instant, _)| instant)
+            .next()
+    }
+
+    /// The RTCP packets interleaved before the first RTP packet of `writes`.
+    fn rtcp_before_first_rtp(writes: &[(Instant, Vec<u8>)]) -> usize {
+        let mut reports = 0;
+        for (_, bytes) in writes {
+            let mut rest = bytes.as_slice();
+            while let [b'$', channel, high, low, tail @ ..] = rest {
+                let len = usize::from(u16::from_be_bytes([*high, *low]));
+                let (_packet, after) = tail.split_at(len);
+                if *channel == 0 {
+                    return reports;
+                }
+                reports += 1;
+                rest = after;
+            }
+        }
+        reports
+    }
+
     /// The RTP sequence numbers in interleaved `bytes` on channel 0.
     fn rtp_sequences(bytes: &[u8]) -> Vec<u16> {
         let mut sequences = Vec::new();
@@ -2598,6 +2912,25 @@ mod tests {
         assert!(last >= Duration::from_millis(25), "{last:?}");
     }
 
+    /// Through a stall the sender reports go on at `report_interval`, as from
+    /// a camera whose picture stops while its session lives.
+    #[tokio::test]
+    async fn a_stall_that_keeps_its_reports_sends_them() {
+        let writes = one_pass(Options {
+            stall_after: Some(Duration::ZERO),
+            stall_for: Duration::from_millis(300),
+            stall_reports: true,
+            report_interval: Duration::from_millis(20),
+            ..Options::default()
+        })
+        .await;
+        let reports = rtcp_before_first_rtp(&writes);
+        assert!(
+            reports >= 5,
+            "only {reports} sender reports before the frame"
+        );
+    }
+
     /// A stall holds the stream once, when its moment has come and not before.
     #[tokio::test]
     async fn a_stall_delays_delivery_from_its_moment_on() {
@@ -2620,6 +2953,99 @@ mod tests {
         .await;
         let last = writes.last().unwrap().0.duration_since(started);
         assert!(last < Duration::from_secs(1), "{last:?}");
+    }
+
+    /// Through a stall the sound goes on at its own pace, before the first
+    /// frame of video arrives.
+    #[tokio::test]
+    async fn a_stall_that_keeps_its_sound_sends_it() {
+        let options = Options {
+            stall_after: Some(Duration::ZERO),
+            stall_for: Duration::from_millis(500),
+            stall_sound: true,
+            audio_sample_rate: Some(64_000),
+            report_interval: Duration::from_millis(100),
+            ..Options::default()
+        };
+        let writes = one_pass_with_audio(test_media(0), options.clone()).await;
+        // 300 ms at 64 kHz holds 19,200 samples, 18.75 frames of 1,024; frame
+        // 0 through frame 18 start within it: 19 frames.
+        let sound = sound_sequences_before_video(&writes);
+        assert!(
+            sound.len() >= 19,
+            "only {} sound packets before the frame",
+            sound.len()
+        );
+        let sound_writes = sound_writes_before_video(&writes);
+        assert!(
+            sound_writes >= 8,
+            "the sound before the frame came in only {sound_writes} writes"
+        );
+        let quiet = one_pass_with_audio(
+            test_media(0),
+            Options {
+                stall_sound: false,
+                ..options.clone()
+            },
+        )
+        .await;
+        assert_eq!(
+            rtcp_before_video(&writes),
+            rtcp_before_video(&quiet),
+            "the option adds sender reports"
+        );
+    }
+
+    /// Sound sent through a stall is not sent again when the picture resumes.
+    #[tokio::test]
+    async fn sound_sent_through_a_stall_is_not_sent_again() {
+        let writes = one_pass_with_audio(
+            audio_media(),
+            Options {
+                stall_after: Some(Duration::ZERO),
+                stall_for: Duration::from_millis(500),
+                stall_sound: true,
+                audio_sample_rate: Some(64_000),
+                ..Options::default()
+            },
+        )
+        .await;
+        let sequences = sound_sequences(&writes);
+        assert!(
+            sequences.len() >= 19,
+            "only {} sound packets",
+            sequences.len()
+        );
+        assert!(
+            sequences.windows(2).all(|pair| pair[0] < pair[1]),
+            "a sound packet sent twice or out of order: {sequences:?}"
+        );
+        assert!(
+            sound_after_video(&writes) > 0,
+            "no sound after the picture resumed"
+        );
+    }
+
+    /// A stall without the sound option sends no sound until it is over.
+    #[tokio::test]
+    async fn a_stall_without_the_option_sends_no_sound() {
+        let started = Instant::now();
+        let writes = one_pass_with_audio(
+            test_media(0),
+            Options {
+                stall_after: Some(Duration::ZERO),
+                stall_for: Duration::from_millis(500),
+                audio_sample_rate: Some(64_000),
+                ..Options::default()
+            },
+        )
+        .await;
+        let first = first_sound_arrival(&writes).expect("sound after the stall");
+        assert!(
+            first.duration_since(started) >= Duration::from_millis(500),
+            "sound arrived {:?} into the stall",
+            first.duration_since(started)
+        );
     }
 
     #[tokio::test]

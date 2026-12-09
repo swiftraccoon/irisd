@@ -76,6 +76,9 @@ Scope: this crate only. Read the root `AGENTS.md` first.
 - The live fast-start cache and subscriber fan-out have independent 64 MiB payload-reference
   budgets in addition to their frame-count limits. Overflow abandons fast start or reports
   lag, respectively; neither path resumes delivery before a sync frame.
+  The cache is replayed to a session only while its newest frame is at most 5 seconds old
+  (`RECENT_AGE`); a session opened during a stall waits for the next frame. A stream that is
+  well publishes a frame many times a second, so the age limit withholds nothing from it.
 - The names of `StreamStats` accessors are read by `irisd`'s statistics line, by
   `iris-tools daemon-stats`, and by the API's camera detail; renaming one changes the log
   format and the HTTP answer.
@@ -136,8 +139,8 @@ recording from `iris-replay` on a loopback port. Never point a test at a live ca
   keep going if the runtime under test blocks; a camera closes its stalled connection after
   a fixed hold, which also releases a blocked writer, so a regression fails instead of
   hanging. Keep that shape for any test whose peer stops reading.
-- The inactivity timeout in timer mode is measured from the last item, not from the last
-  readiness; keep `last_item` updated for every item kind, RTCP included.
+- The inactivity timeout in timer mode is measured from an arrival, not from the last
+  readiness; it counts from the last video frame, and sound and RTCP do not postpone it.
 - Hold accounting is a delta against the assembler's totals (`holds_seen`); reading the
   totals twice double-counts.
 - Receipt wall times remain raw observations for fragment caps and clock-step detection;

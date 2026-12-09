@@ -1,13 +1,13 @@
 //! `iris-gui`: a GTK 4 viewer for irisd.
 //!
-//! The window shows a grid with one tile per camera, a single-camera view of
-//! the main stream when a tile is clicked (or from the start with `--focus`),
-//! and a playback view of one camera's recordings over a window, played from
+//! The window shows a grid with one tile per camera. A click on a tile, or
+//! `--focus` from the start, shows the main stream of one camera alone. A
+//! playback view shows the recordings of one camera over a window, played from
 //! the daemon's HLS VOD playlist with a timeline for seeking.
 //!
 //! Each tile is a branch of one shared GStreamer pipeline, the stage, fed from
-//! the daemon's live WebSocket endpoint: an init segment followed by one
-//! fragment per frame, which `qtdemux` consumes as a fragmented MP4 byte
+//! the daemon's live WebSocket endpoint. The feed is an init segment followed
+//! by one fragment per frame, which `qtdemux` consumes as a fragmented MP4 byte
 //! stream. The viewer's Rust code never parses video; GStreamer's native
 //! elements parse and decode it in this process, without a sandbox. Decoding
 //! goes through `decodebin3`, which picks the highest-ranked H.265 decoder
@@ -34,34 +34,37 @@ mod timeline;
 
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
-use std::fmt;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
+use std::{fmt, process};
 
 use async_channel::{Receiver, Sender};
 use clap::Parser;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use iris_client::api::{
-    Camera, DiscoveredDevice, NewCamera, ProfileStream, StreamUrlsRequest, Window, rtsp_url_problem,
+    Camera, DiscoveredDevice, NewCamera, ProfileStream, StreamUrlsRequest, Window,
+};
+use iris_client::forms::{
+    self, CameraForm, DeviceScheme, LookupForm, camera_from_form, device_label, port_for_scheme,
+    stream_fill,
 };
 use iris_client::live::LiveBudget;
 use iris_client::origin::{ApiOrigin, OriginError, PlainHttp};
-use iris_core::event::EventSource;
 use iris_core::id::{CameraId, StreamKind};
 use iris_core::time::WallUs;
 use iris_tls::ClientConfig;
 use iris_transport::{Bearer, Client, ClientError, Feed};
-use tokio::runtime::Runtime;
+use tokio::runtime::{self, Runtime};
 use tokio::sync::{Semaphore, oneshot};
 use tracing::{error, info, warn};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::{EnvFilter, Layer as _, filter};
-use url::{Host, Url};
+use url::Url;
 
 use crate::playback::{Playback, thumbnail_decoder_pool};
 use crate::stage::Stage;
@@ -332,9 +335,9 @@ fn bearer(token: Option<&str>) -> anyhow::Result<Option<Bearer>> {
         .map_err(|error| anyhow::anyhow!("{error}; check --token or IRISD_TOKEN"))
 }
 
-/// Re-executes the viewer with `GSK_RENDERER` set when nothing set it. GTK reads
-/// the variable before any API runs, and setting it in-process is unsafe, so
-/// the process replaces itself once; on failure the viewer runs as it is. A
+/// Re-executes the viewer with `GSK_RENDERER` set when nothing set it. GTK
+/// reads the variable before any API runs, and setting it in-process is unsafe,
+/// so the process replaces itself once; on failure the viewer runs as it is. A
 /// `--token` argument moves into the replacement's `IRISD_TOKEN`, out of its
 /// command line.
 fn select_renderer() {
@@ -346,7 +349,7 @@ fn select_renderer() {
         return;
     };
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let mut command = std::process::Command::new(exe);
+    let mut command = process::Command::new(exe);
     if let Some((rest, token)) = take_token_argument(&args) {
         eprintln!("warning: {TOKEN_ARGUMENT_WARNING}");
         command.env("IRISD_TOKEN", token);
@@ -399,7 +402,7 @@ fn main() -> glib::ExitCode {
         error!(%error, "the gtk4 sink plugin failed to register");
         return glib::ExitCode::FAILURE;
     }
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+    let runtime = match runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
@@ -613,81 +616,6 @@ fn reset_grid(views: &mut Views) {
     }
 }
 
-/// The add-camera form as typed; it holds the password, so it has no `Debug`.
-#[derive(Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each flag is one independent check box of the form"
-)]
-struct CameraForm {
-    id: String,
-    name: String,
-    rtsp_url: String,
-    sub_url: String,
-    username: String,
-    password: String,
-    record_main: bool,
-    record_sub: bool,
-    dahua_cgi: bool,
-    onvif_pull_point: bool,
-}
-
-/// Turns the form into the request the daemon validates fully, or names the
-/// first problem for the form. Whitespace around the typed values is dropped,
-/// except in the password; the stream URLs carry no credentials.
-fn camera_from_form(form: &CameraForm) -> Result<NewCamera, String> {
-    let required = |value: &str, what: &str| -> Result<String, String> {
-        let value = value.trim();
-        if value.is_empty() {
-            Err(format!("{what} is required"))
-        } else {
-            Ok(value.to_owned())
-        }
-    };
-    let id = CameraId::try_new(&required(&form.id, "the camera id")?).map_err(|_| {
-        "the camera id must be 1 to 32 lowercase letters, digits, - and _".to_owned()
-    })?;
-    let name = required(&form.name, "the camera name")?;
-    let rtsp_url = required(&form.rtsp_url, "the RTSP URL")?;
-    if let Some(problem) = rtsp_url_problem(&rtsp_url) {
-        return Err(format!("the RTSP URL {problem}"));
-    }
-    let username = required(&form.username, "the username")?;
-    let sub_url = Some(form.sub_url.trim())
-        .filter(|url| !url.is_empty())
-        .map(str::to_owned);
-    if let Some(problem) = sub_url.as_deref().and_then(rtsp_url_problem) {
-        return Err(format!("the sub URL {problem}"));
-    }
-    let mut record = Vec::new();
-    if form.record_main {
-        record.push(StreamKind::Main);
-    }
-    if form.record_sub {
-        record.push(StreamKind::Sub);
-    }
-    if record.is_empty() {
-        return Err("record at least one stream".to_owned());
-    }
-    let mut events = Vec::new();
-    if form.dahua_cgi {
-        events.push(EventSource::DahuaCgi);
-    }
-    if form.onvif_pull_point {
-        events.push(EventSource::OnvifPullPoint);
-    }
-    Ok(NewCamera {
-        id,
-        name,
-        rtsp_url,
-        sub_url,
-        username,
-        password: form.password.clone(),
-        record,
-        events,
-    })
-}
-
 /// The main window, for transient dialogs.
 fn parent_window(views: &Views) -> Option<gtk::Window> {
     views
@@ -878,7 +806,7 @@ impl FormWidgets {
 
     /// The lookup "Fetch streams" sends, or the first problem.
     fn stream_request(&self) -> Result<StreamUrlsRequest, String> {
-        stream_request(&LookupForm {
+        forms::stream_request(&LookupForm {
             device: self.selected_device(),
             rtsp_url: self.rtsp_url.text().to_string(),
             port: u16::try_from(self.port.value_as_int()).unwrap_or(0),
@@ -887,6 +815,7 @@ impl FormWidgets {
             username: self.username.text().to_string(),
             password: self.password.text().to_string(),
         })
+        .map_err(|problem| problem.to_string())
     }
 
     /// Shows the discovered cameras and selects the first.
@@ -945,83 +874,13 @@ impl FormWidgets {
     }
 }
 
-/// The dropdown label of a discovered camera: its name or hardware, then its
-/// device service.
-fn device_label(device: &DiscoveredDevice) -> String {
-    let what = device
-        .name
-        .as_deref()
-        .or(device.hardware.as_deref())
-        .unwrap_or("camera");
-    let scheme = if device.https { "https" } else { "http" };
-    let host = if device.host.contains(':') {
-        format!("[{}]", device.host)
+/// The scheme that the HTTPS box of the form names.
+fn scheme_of(https: &gtk::CheckButton) -> DeviceScheme {
+    if https.is_active() {
+        DeviceScheme::Https
     } else {
-        device.host.clone()
-    };
-    format!("{what} ({scheme}://{host}:{})", device.port)
-}
-
-/// The stream lookup's part of the form as typed; it holds the password, so it
-/// has no `Debug`.
-struct LookupForm {
-    /// The camera picked in the Discovered list.
-    device: Option<DiscoveredDevice>,
-    rtsp_url: String,
-    port: u16,
-    https: bool,
-    tls_verify: bool,
-    username: String,
-    password: String,
-}
-
-/// The lookup for the picked camera, or for the host of the typed RTSP URL
-/// when nothing was picked, at the form's port and scheme; needs a username.
-fn stream_request(form: &LookupForm) -> Result<StreamUrlsRequest, String> {
-    let username = form.username.trim();
-    if username.is_empty() {
-        return Err("enter the camera's username first".to_owned());
+        DeviceScheme::Http
     }
-    if form.port == 0 {
-        return Err("the ONVIF port must be 1 to 65535".to_owned());
-    }
-    let host = if let Some(device) = &form.device {
-        device.host.clone()
-    } else {
-        let url = Url::parse(form.rtsp_url.trim()).map_err(|_| {
-            "pick a discovered camera or type the camera's RTSP URL first".to_owned()
-        })?;
-        match url.host() {
-            Some(Host::Domain(domain)) if !domain.is_empty() => domain.to_owned(),
-            Some(Host::Ipv4(address)) => address.to_string(),
-            Some(Host::Ipv6(address)) => address.to_string(),
-            _ => return Err("the RTSP URL names no host".to_owned()),
-        }
-    };
-    Ok(StreamUrlsRequest {
-        host,
-        http_port: form.port,
-        https: form.https,
-        tls_verify: form.tls_verify,
-        username: username.to_owned(),
-        password: form.password.clone(),
-    })
-}
-
-/// The device service port after the HTTPS box changes: a port at the other
-/// scheme's default follows the scheme, and any other port stays.
-fn port_for_scheme(port: u16, https: bool) -> u16 {
-    match (port, https) {
-        (80, true) => 443,
-        (443, false) => 80,
-        (port, _) => port,
-    }
-}
-
-/// The main and sub URLs the profiles fill in: the first and the second.
-fn stream_fill(streams: &[ProfileStream]) -> Option<(String, Option<String>)> {
-    let main = streams.first()?.url.clone();
-    Some((main, streams.get(1).map(|stream| stream.url.clone())))
 }
 
 /// Connects the form's Discover button, device list, HTTPS box, and "Fetch
@@ -1083,7 +942,7 @@ fn wire_lookups(form: &Rc<FormWidgets>, client: &Client, runtime: &Arc<Runtime>)
             };
             let port = u16::try_from(form.port.value_as_int()).unwrap_or(0);
             form.port
-                .set_value(f64::from(port_for_scheme(port, https.is_active())));
+                .set_value(f64::from(port_for_scheme(port, scheme_of(https))));
             form.tls_verify.set_sensitive(https.is_active());
         }
     });
@@ -1216,7 +1075,7 @@ fn add_camera_dialog(
         let runtime = Arc::clone(runtime);
         let tx = tx.clone();
         move |_| match camera_from_form(&form.values()) {
-            Err(problem) => form.notice.set_label(&problem),
+            Err(problem) => form.notice.set_label(&problem.to_string()),
             Ok(camera) => {
                 if let Some(dialog) = dialog.upgrade() {
                     dialog.close();
@@ -1283,7 +1142,8 @@ fn confirm_remove_focused(views: &Rc<RefCell<Views>>) {
     dialog.present();
 }
 
-/// Leaves whichever view is showing: stops the grid, the focused tile, and playback.
+/// Leaves whichever view is showing: stops the grid, the focused tile, and
+/// playback.
 fn leave_views(views: &mut Views) {
     if let Some(task) = views.playback_task.take() {
         task.abort();
@@ -1550,7 +1410,7 @@ fn show_grid(views: &mut Views, args: &Args) {
     );
 }
 
-/// Shows `camera`'s main stream alone and stops the grid's decoders.
+/// Shows the main stream of `camera` alone and stops the decoders of the grid.
 fn focus(views: &mut Views, camera: &CameraId, args: &Args) {
     let Some(name) = views
         .tiles
@@ -1596,12 +1456,17 @@ mod tests {
     use std::pin::Pin;
     use std::sync::Mutex;
     use std::task::{Context, Poll};
+    use std::time::Instant;
 
+    use axum::body::{Body, Bytes};
+    use axum::http::Response;
     use clap::error::ErrorKind;
     use futures::future::Either;
     use iris_client::api::Call;
+    use tokio::net;
     use tokio::runtime::Builder;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
     use tracing_subscriber::fmt::MakeWriter;
 
     use super::*;
@@ -1680,7 +1545,7 @@ mod tests {
     }
 
     impl futures::Stream for PendingResponse {
-        type Item = Result<axum::body::Bytes, Infallible>;
+        type Item = Result<Bytes, Infallible>;
 
         fn poll_next(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
             Poll::Pending
@@ -1755,7 +1620,7 @@ mod tests {
             .expect("build fixture WebSocket request");
         request.headers_mut().insert(
             tokio_tungstenite::tungstenite::http::header::AUTHORIZATION,
-            tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&format!("Bearer {TOKEN}"))
+            HeaderValue::from_str(&format!("Bearer {TOKEN}"))
                 .expect("fixture authorization header"),
         );
         let stream = TcpStream::connect(address).expect("connect fixture client");
@@ -2146,138 +2011,6 @@ mod tests {
         );
     }
 
-    fn valid_form() -> CameraForm {
-        CameraForm {
-            id: "cam8".into(),
-            name: "Garage".into(),
-            rtsp_url: "rtsp://192.0.2.10/x".into(),
-            sub_url: "rtsp://192.0.2.10/y".into(),
-            username: "viewer".into(),
-            password: "p".into(),
-            record_main: true,
-            record_sub: false,
-            dahua_cgi: false,
-            onvif_pull_point: true,
-        }
-    }
-
-    /// The request of the form as typed: spaces around the id, the RTSP URL,
-    /// and the password, a blank sub URL, both streams to record, and the
-    /// Dahua CGI events.
-    fn typed_camera() -> NewCamera {
-        camera_from_form(&CameraForm {
-            id: " cam8 ".into(),
-            rtsp_url: " rtsp://192.0.2.10:554/cam/realmonitor?channel=1&subtype=0 ".into(),
-            sub_url: "  ".into(),
-            password: " p ass ".into(),
-            record_sub: true,
-            dahua_cgi: true,
-            onvif_pull_point: false,
-            ..valid_form()
-        })
-        .unwrap()
-    }
-
-    #[test]
-    fn the_add_camera_form_trims_the_id() {
-        assert_eq!(typed_camera().id.as_str(), "cam8");
-    }
-
-    #[test]
-    fn the_add_camera_form_trims_the_rtsp_url() {
-        assert_eq!(
-            typed_camera().rtsp_url,
-            "rtsp://192.0.2.10:554/cam/realmonitor?channel=1&subtype=0"
-        );
-    }
-
-    #[test]
-    fn a_blank_sub_url_is_left_to_the_daemon() {
-        assert_eq!(typed_camera().sub_url, None);
-    }
-
-    #[test]
-    fn the_password_keeps_its_spaces() {
-        assert_eq!(typed_camera().password, " p ass ");
-    }
-
-    #[test]
-    fn the_record_boxes_name_the_streams_to_record() {
-        assert_eq!(typed_camera().record, [StreamKind::Main, StreamKind::Sub]);
-    }
-
-    #[test]
-    fn the_event_boxes_name_the_event_sources() {
-        assert_eq!(typed_camera().events, [EventSource::DahuaCgi]);
-    }
-
-    #[test]
-    fn the_request_sends_the_camera_id_as_text() {
-        let json = serde_json::to_value(typed_camera()).unwrap();
-        assert_eq!(json["id"], "cam8");
-    }
-
-    #[test]
-    fn the_request_leaves_out_a_blank_sub_url() {
-        let json = serde_json::to_value(typed_camera()).unwrap();
-        assert!(
-            json.as_object()
-                .is_some_and(|fields| !fields.contains_key("sub_url")),
-            "{json}"
-        );
-    }
-
-    #[test]
-    fn the_new_camera_redacts_its_password() {
-        let camera = camera_from_form(&CameraForm {
-            password: "p ass".into(),
-            ..valid_form()
-        })
-        .unwrap();
-        assert!(!format!("{camera:?}").contains("p ass"), "{camera:?}");
-    }
-
-    #[test]
-    fn the_add_camera_form_names_its_first_problem() {
-        for (problem, mutate) in [
-            (
-                "the camera id is required",
-                Box::new(|f: &mut CameraForm| f.id.clear()) as Box<dyn Fn(&mut CameraForm)>,
-            ),
-            (
-                "the camera id must be 1 to 32 lowercase letters, digits, - and _",
-                Box::new(|f| f.id = "Cam 8".into()),
-            ),
-            (
-                "the RTSP URL must start with rtsp://",
-                Box::new(|f| f.rtsp_url = "http://x/".into()),
-            ),
-            (
-                "the RTSP URL cannot carry credentials; enter them as the username and password",
-                Box::new(|f| f.rtsp_url = "rtsp://viewer:secret@192.0.2.10/x".into()),
-            ),
-            (
-                "the sub URL names no host",
-                Box::new(|f| f.sub_url = "rtsp:y".into()),
-            ),
-            (
-                "record at least one stream",
-                Box::new(|f| {
-                    f.record_main = false;
-                    f.record_sub = false;
-                }),
-            ),
-            (
-                "the username is required",
-                Box::new(|f| f.username = " ".into()),
-            ),
-        ] {
-            let mut broken = valid_form();
-            mutate(&mut broken);
-            assert_eq!(camera_from_form(&broken).unwrap_err(), problem);
-        }
-    }
-
     #[test]
     fn the_grid_decodes_sixteen_tiles_by_default() {
         assert_eq!(
@@ -2322,11 +2055,14 @@ mod tests {
     }
 
     #[test]
-    fn columns_rejects_zero_and_accepts_one() {
+    fn columns_rejects_zero() {
         let error = Args::try_parse_from(["iris-gui", "--columns", "0"])
             .expect_err("zero columns must be rejected");
         assert_eq!(error.kind(), ErrorKind::ValueValidation);
+    }
 
+    #[test]
+    fn columns_accepts_one() {
         let args =
             Args::try_parse_from(["iris-gui", "--columns", "1"]).expect("one column is valid");
         assert_eq!(args.columns.get(), 1);
@@ -2593,9 +2329,8 @@ mod tests {
         dialog.close();
         drop(dialog);
         let context = glib::MainContext::default();
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while (window.upgrade().is_some() || form.upgrade().is_some())
-            && std::time::Instant::now() < deadline
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (window.upgrade().is_some() || form.upgrade().is_some()) && Instant::now() < deadline
         {
             while context.iteration(false) {}
             std::thread::sleep(Duration::from_millis(5));
@@ -2629,7 +2364,7 @@ mod tests {
         gstgtk4::plugin_register_static().unwrap();
         let runtime = Arc::new(Runtime::new().unwrap());
         let listener = runtime
-            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .block_on(net::TcpListener::bind("127.0.0.1:0"))
             .unwrap();
         let address = listener.local_addr().unwrap();
         let (started_tx, started_rx) = async_channel::bounded(1);
@@ -2642,9 +2377,9 @@ mod tests {
                     let dropped = dropped_tx.clone();
                     async move {
                         started.send(()).await.unwrap();
-                        axum::http::Response::builder()
+                        Response::builder()
                             .header(axum::http::header::CONTENT_TYPE, "application/json")
-                            .body(axum::body::Body::from_stream(PendingResponse {
+                            .body(Body::from_stream(PendingResponse {
                                 _drop_signal: DropSignal(dropped),
                             }))
                             .unwrap()
@@ -2724,124 +2459,6 @@ mod tests {
                 Either::Left(_)
             ),
             "the real navigation event must return to the grid"
-        );
-    }
-
-    fn device(name: Option<&str>, host: &str, https: bool) -> DiscoveredDevice {
-        DiscoveredDevice {
-            endpoint: "urn:uuid:1".into(),
-            host: host.into(),
-            port: if https { 443 } else { 8080 },
-            https,
-            name: name.map(str::to_owned),
-            hardware: Some("IPC".into()),
-            location: None,
-        }
-    }
-
-    #[test]
-    fn device_labels_name_the_camera_and_its_service() {
-        assert_eq!(
-            device_label(&device(Some("Garage"), "192.0.2.5", false)),
-            "Garage (http://192.0.2.5:8080)"
-        );
-        assert_eq!(
-            device_label(&device(None, "2001:db8::7", true)),
-            "IPC (https://[2001:db8::7]:443)"
-        );
-    }
-
-    fn lookup_form(device: Option<DiscoveredDevice>, rtsp_url: &str) -> LookupForm {
-        LookupForm {
-            device,
-            rtsp_url: rtsp_url.into(),
-            port: 80,
-            https: false,
-            tls_verify: true,
-            username: " viewer ".into(),
-            password: "secret".into(),
-        }
-    }
-
-    #[test]
-    fn a_stream_request_asks_the_picked_camera_at_the_form_port_and_scheme() {
-        let form = LookupForm {
-            port: 443,
-            https: true,
-            tls_verify: false,
-            ..lookup_form(Some(device(Some("Garage"), "192.0.2.5", false)), "")
-        };
-        let request = stream_request(&form).unwrap();
-        assert_eq!(
-            (
-                request.host.as_str(),
-                request.http_port,
-                request.https,
-                request.tls_verify,
-                request.username.as_str()
-            ),
-            ("192.0.2.5", 443, true, false, "viewer")
-        );
-    }
-
-    #[test]
-    fn a_stream_request_without_a_pick_asks_the_typed_url_host() {
-        let typed = stream_request(&lookup_form(None, " rtsp://192.0.2.9:554/live ")).unwrap();
-        assert_eq!(
-            (typed.host.as_str(), typed.http_port, typed.https),
-            ("192.0.2.9", 80, false)
-        );
-        let named = stream_request(&lookup_form(None, "rtsp://[2001:db8::9]/live")).unwrap();
-        assert_eq!(named.host, "2001:db8::9");
-    }
-
-    #[test]
-    fn a_stream_request_needs_a_username_a_host_and_a_port() {
-        let nameless = LookupForm {
-            username: " ".into(),
-            ..lookup_form(Some(device(None, "192.0.2.5", false)), "")
-        };
-        assert!(stream_request(&nameless).is_err());
-        assert!(stream_request(&lookup_form(None, "")).is_err());
-        assert!(stream_request(&lookup_form(None, "rtsp:live")).is_err());
-        let portless = LookupForm {
-            port: 0,
-            ..lookup_form(None, "rtsp://192.0.2.9/live")
-        };
-        assert!(stream_request(&portless).is_err());
-    }
-
-    #[test]
-    fn the_port_follows_the_scheme_only_from_its_default() {
-        assert_eq!(port_for_scheme(80, true), 443);
-        assert_eq!(port_for_scheme(443, false), 80);
-        assert_eq!(port_for_scheme(8080, true), 8080);
-        assert_eq!(port_for_scheme(8443, false), 8443);
-        assert_eq!(port_for_scheme(443, true), 443);
-    }
-
-    #[test]
-    fn profiles_fill_the_main_and_then_the_sub_url() {
-        let stream = |token: &str, url: &str| ProfileStream {
-            token: token.into(),
-            name: token.into(),
-            url: url.into(),
-        };
-        assert_eq!(stream_fill(&[]), None);
-        assert_eq!(
-            stream_fill(&[stream("p1", "rtsp://192.0.2.5/1")]),
-            Some(("rtsp://192.0.2.5/1".to_owned(), None))
-        );
-        assert_eq!(
-            stream_fill(&[
-                stream("p1", "rtsp://192.0.2.5/1"),
-                stream("p2", "rtsp://192.0.2.5/2"),
-                stream("p3", "rtsp://192.0.2.5/3"),
-            ]),
-            Some((
-                "rtsp://192.0.2.5/1".to_owned(),
-                Some("rtsp://192.0.2.5/2".to_owned())
-            ))
         );
     }
 }

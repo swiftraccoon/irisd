@@ -14,7 +14,7 @@ Full research notes with citations: `appendix/D-camera-integration.md`. Measurem
 | Teardown | `TeardownPolicy::Always`; a fresh-connection `TEARDOWN` goes to the address the session reached, the advertised `Content-Base` serving only as its Request-URI; a background `TEARDOWN` retries for the session timeout or 60 s, whichever is shorter; at most 64 run in the process, and a session dropped beyond that is not torn down (a warning); the daemon's `process` line reports the running count as `teardowns` | every setup or playing-session outcome releases camera-side state; a camera cannot direct requests or credentials to another host, keep a task alive for its 136-year maximum timeout, or make dropped sessions accumulate tasks, sockets, and memory |
 | RTCP | `ReceiverReportPolicy::Never`; SRs consumed for diagnostics | TCP needs no RR; SR NTP minus receipt time is reported per stream (`cam_offset_ms`), never stored or used as the time base |
 | Timestamps | `enforce_timestamps_with_max_jump_secs(10)` | large jumps become run boundaries instead of corrupt timelines |
-| Inactivity | 30 s without any RTSP item (a frame or an RTCP packet) ends the session, checked at each tick of the shared read clock with timer-driven reads and as a deadline on each read with packet-driven reads; 15 s on DESCRIBE, SETUP, and PLAY; TEARDOWN on every exit | retina has no data-inactivity timeout of its own; a wedged camera once held DESCRIBE open for 130 s |
+| Inactivity | 30 s without a video frame ends the session, whatever else arrives: sound and RTCP reports do not postpone it. The limit is looked at on each pass of the read loop, in both read modes; 15 s on DESCRIBE, SETUP, and PLAY; TEARDOWN on every exit | retina has no data-inactivity timeout of its own; a wedged camera once held DESCRIBE open for 130 s. A limit that any item postponed never ended a session whose picture had stopped while its reports went on (`15 §3.22`) |
 | Recorder clock | fresh realtime/monotonic correlations map packet receive instants; an offset change over 2 s flushes the pending fragment and ends the session | clock steps start a separate run instead of leaving video behind event timestamps |
 | Session exit | cancellation is handled during setup and demuxing; after demux state exists, cancellation, inactivity, EOF, RTSP/demux failure, and frame, RTCP, or clock errors converge on one final flush before connected state is cleared | complete pending access units are delivered exactly once, and the final fragment uses the ordinary timing, gap, size, and sink accounting path |
 | Socket reads | timer-driven: drain the demuxer without arming a wake-up, then sleep until the next tick of a clock shared by every stream (`ingest.read_interval_ms`, default 20) | one read per interval instead of one per packet and one runtime wake-up for all streams; about a quarter less CPU at the same input, 20 ms more live latency (12) |
@@ -73,13 +73,15 @@ retina Demuxed ──VideoFrame──▶ fragment assembler ──┬──▶ l
   fragment's `wall` is the anchor plus its decode start. The assembler emits
   `iris_mp4::fragment::Fragment { samples, decode_time, wall, raw_rtp, new_run,
   sample_entry }`, whose `starts_with_sync()` reads the first sample.
-- **Live ring**: a fast-start cache from the most recent IRAP holds at most 600 frames and
-  64 MiB of payload. Crossing either limit clears that run and waits for a later fitting
-  IRAP. Subscriber fan-out stores each frame once for all subscribers and is bounded by its
-  configured frame capacity and 64 MiB of payload per stream; with no subscribers it retains
-  no fan-out payload. Queue eviction reports lag, discards dependent delivery, and resumes
-  the subscriber at an IRAP. Payload `Bytes` are shared with recording and between the two
-  live windows when they overlap.
+- **Live ring**: a fast-start cache from the most recent IRAP holds at most 600 frames and 64 MiB of
+  payload. Crossing either limit clears that run and waits for a later fitting IRAP. The cache is
+  replayed to a session only while its newest frame is at most 5 seconds old (`RECENT_AGE`), so a
+  stall leaves it unreplayed and a stream that is well loses nothing (`15 §3.22`).
+  Subscriber fan-out stores each frame once for all subscribers and is bounded by its configured
+  frame capacity and 64 MiB of payload per stream; with no subscribers it retains no fan-out
+  payload. Queue eviction reports lag, discards dependent delivery, and resumes the subscriber at
+  an IRAP. Payload `Bytes` are shared with recording and between the two live windows when they
+  overlap.
 - **Writer queue**: bounded by complete-fragment count (04 §8); the socket is never blocked
   on disk. A rejection ends recording continuity, records one gap for the consecutive loss
   epoch, preserves an already-pending sync frame when possible, and otherwise discards

@@ -19,10 +19,10 @@ use iris_core::time::WallUs;
 use url::Url;
 
 use crate::api::{
-    ApiError, Call, DISCOVERY_WAIT_MS, EventId, MAX_CAMERA_BODY_BYTES, MAX_CAMERAS_BODY_BYTES,
-    MAX_DEVICES_BODY_BYTES, MAX_ERROR_BODY_BYTES, MAX_EVENTS, MAX_KEYFRAME_BYTES,
-    MAX_LIST_BODY_BYTES, MAX_RETAIN_BODY_BYTES, MAX_STREAMS_BODY_BYTES, NewCamera, Retention, Rule,
-    StreamUrlsRequest, Window, rtsp_url_problem, types, validate,
+    ApiError, Call, DISCOVERY_WAIT_MS, EventCursor, EventId, MAX_CAMERA_BODY_BYTES,
+    MAX_CAMERAS_BODY_BYTES, MAX_DEVICES_BODY_BYTES, MAX_ERROR_BODY_BYTES, MAX_EVENTS,
+    MAX_KEYFRAME_BYTES, MAX_LIST_BODY_BYTES, MAX_RETAIN_BODY_BYTES, MAX_STREAMS_BODY_BYTES,
+    NewCamera, Retention, Rule, StreamUrlsRequest, Window, rtsp_url_problem, types, validate,
 };
 use crate::origin::ApiOrigin;
 use crate::vod::MAX_VOD_PLAYLIST_BYTES;
@@ -533,10 +533,15 @@ impl ApiOrigin {
         request
     }
 
-    /// `GET /api/events?camera&from&to&limit`: one camera's events inside
-    /// `window`, oldest first, at most `limit` of them, which
-    /// [`answer::events`](crate::api::answer::events) checks. The example on
-    /// [`ApiOrigin`] asks it for a page of no events, and it refuses the page.
+    /// `GET /api/events?camera&from&to&limit&after_us&after_id`: one camera's
+    /// events inside `window`, oldest first, at most `limit` of them, which
+    /// [`answer::events`](crate::api::answer::events) checks. With `after`,
+    /// the request names the cursor as `after_us` and `after_id`, and the
+    /// page holds only the events after it in (`nvr_time`, id) order; the
+    /// cursor is exclusive. Without it, the page starts at the window's
+    /// oldest event.
+    /// The example on [`ApiOrigin`] asks it for a page of no events, and it
+    /// refuses the page.
     ///
     /// # Errors
     ///
@@ -546,16 +551,22 @@ impl ApiOrigin {
         &self,
         camera: &CameraId,
         window: Window,
+        after: Option<EventCursor>,
         limit: usize,
     ) -> Result<HttpRequest, ApiError> {
         validate::require((1..=MAX_EVENTS).contains(&limit), Rule::EventPageLimit)?;
         let mut request = self.request(Call::Events, "/api/events");
-        request.set_query(&[
+        let mut pairs = vec![
             ("camera", camera.as_str().to_owned()),
             ("from", window.from().get().to_string()),
             ("to", window.to().get().to_string()),
             ("limit", limit.to_string()),
-        ]);
+        ];
+        if let Some(cursor) = after {
+            pairs.push(("after_us", cursor.time.get().to_string()));
+            pairs.push(("after_id", cursor.id.get().to_string()));
+        }
+        request.set_query(&pairs);
         Ok(request)
     }
 
@@ -724,7 +735,7 @@ mod tests {
             origin.add_camera(&new_camera()).unwrap(),
             origin.remove_camera(&cam),
             origin.segments(&cam, StreamKind::Main, window()),
-            origin.events(&cam, window(), 200).unwrap(),
+            origin.events(&cam, window(), None, 200).unwrap(),
             origin.export(&cam, StreamKind::Main, window()),
             origin.export(&cam, StreamKind::Sub, window()),
             origin.export(&cam, StreamKind::Audio, window()),
@@ -1004,7 +1015,7 @@ mod tests {
         for limit in [0, MAX_EVENTS + 1] {
             assert_eq!(
                 origin()
-                    .events(&cam, window(), limit)
+                    .events(&cam, window(), None, limit)
                     .unwrap_err()
                     .to_string(),
                 "invalid event page limit",
@@ -1012,8 +1023,34 @@ mod tests {
             );
         }
         for limit in [1, MAX_EVENTS] {
-            assert!(origin().events(&cam, window(), limit).is_ok(), "{limit}");
+            assert!(
+                origin().events(&cam, window(), None, limit).is_ok(),
+                "{limit}"
+            );
         }
+    }
+
+    #[test]
+    fn an_event_page_after_a_cursor_names_it_in_the_query() {
+        let cam = camera("cam");
+        let cursor = EventCursor {
+            time: time(5_000_000),
+            id: event_id(7),
+        };
+        let after = origin().events(&cam, window(), Some(cursor), 100).unwrap();
+        assert!(
+            after
+                .url()
+                .query()
+                .unwrap()
+                .ends_with("&limit=100&after_us=5000000&after_id=7")
+        );
+        let first = origin().events(&cam, window(), None, 100).unwrap();
+        let query = first.url().query().unwrap();
+        assert!(
+            !query.contains("after_us") && !query.contains("after_id"),
+            "{query}"
+        );
     }
 
     /// The problem `rtsp_url_problem` finds with a URL that carries userinfo.
@@ -1198,7 +1235,7 @@ mod tests {
         [
             origin.cameras(),
             origin.segments(&cam, StreamKind::Main, window()),
-            origin.events(&cam, window(), 200).unwrap(),
+            origin.events(&cam, window(), None, 200).unwrap(),
             origin.retain_event(event_id(7), Retention::Release),
             origin.keyframe(&cam, StreamKind::Main, time(15)),
             origin.vod_playlist(&cam, StreamKind::Main, window()),

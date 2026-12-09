@@ -64,8 +64,8 @@ enum SessionError {
     /// An RTSP request went unanswered.
     #[error("{0} not answered within {SETUP_TIMEOUT:?}")]
     SetupTimeout(&'static str),
-    /// No RTSP data at all, neither frames nor RTCP, for the inactivity timeout.
-    #[error("no data for {0:?}")]
+    /// No video frame for the inactivity timeout, whatever else arrived.
+    #[error("no video frame for {0:?}")]
     Inactivity(Duration),
     #[error("camera closed the stream")]
     EndOfStream,
@@ -109,7 +109,7 @@ pub async fn run_stream(
             &source.key,
             &mut backoff,
             &mut attempt,
-            started.elapsed() >= HEALTHY_SESSION,
+            ran_healthy(started.elapsed()),
         );
         if !rest(delay, &stats, &shutdown).await {
             return;
@@ -147,6 +147,12 @@ fn next_retry_delay(
     *attempt = attempt.wrapping_add(1);
     *backoff = (*backoff * 2).min(MAX_BACKOFF);
     delay
+}
+
+/// Whether a session that ran for `ran` was healthy: one that ran at least
+/// [`HEALTHY_SESSION`] starts the back-off afresh.
+fn ran_healthy(ran: Duration) -> bool {
+    ran >= HEALTHY_SESSION
 }
 
 /// Applies deterministic ±20 % jitter from stream identity and retry attempt.
@@ -215,27 +221,26 @@ async fn run_session(
         watches: Watches::new(options.watch_window, options.audio_steps),
     };
 
-    let mut last_item = Instant::now();
+    let mut last_video = Instant::now();
     let outcome = loop {
         if shutdown.is_cancelled() {
             break Ok(());
         }
+        if last_video.elapsed() >= options.inactivity_timeout {
+            break Err(SessionError::Inactivity(options.inactivity_timeout));
+        }
         let left = options
             .inactivity_timeout
-            .saturating_sub(last_item.elapsed());
+            .saturating_sub(last_video.elapsed());
         let item = match read_item(&mut demuxed, options, left, shutdown).await {
             Read::Item(item) => item,
             Read::Shutdown => break Ok(()),
             Read::Quiet => {
                 stats.beat();
-                if last_item.elapsed() >= options.inactivity_timeout {
-                    break Err(SessionError::Inactivity(options.inactivity_timeout));
-                }
                 continue;
             }
         };
         stats.beat();
-        last_item = Instant::now();
         let Some(item) = item else {
             break Err(SessionError::EndOfStream);
         };
@@ -245,6 +250,7 @@ async fn run_session(
         };
         let result = match item {
             CodecItem::VideoFrame(frame) => {
+                last_video = Instant::now();
                 session_state.on_frame(frame, &demuxed, source, options, sink, stats)
             }
             CodecItem::AudioFrame(frame) => {
@@ -268,6 +274,33 @@ struct StartedSession {
     stream_index: usize,
     /// The AAC stream set up beside the video, when audio is recorded.
     audio_index: Option<usize>,
+}
+
+/// The streams of a camera's offer that a session sets up: the video stream
+/// and, when `audio` is asked for, the audio stream. `offer` holds each
+/// stream's media and encoding name, in the order of the offer.
+///
+/// The video stream is the first stream whose media is `video` and whose
+/// encoding is `h265` in any case; an offer without one is refused with
+/// [`SessionError::NoH265Stream`]. The audio stream is the first stream whose
+/// media is `audio` and whose encoding is `mpeg4-generic` in any case, chosen
+/// only when `audio` is asked for; it is absent from an offer without one.
+fn chosen_streams(
+    offer: &[(&str, &str)],
+    audio: bool,
+) -> Result<(usize, Option<usize>), SessionError> {
+    let video = offer
+        .iter()
+        .position(|&(media, encoding)| media == "video" && encoding.eq_ignore_ascii_case("h265"))
+        .ok_or(SessionError::NoH265Stream)?;
+    let audio_index = if audio {
+        offer.iter().position(|&(media, encoding)| {
+            media == "audio" && encoding.eq_ignore_ascii_case("mpeg4-generic")
+        })
+    } else {
+        None
+    };
+    Ok((video, audio_index))
 }
 
 /// Returns no stream when cancellation interrupts setup.
@@ -295,18 +328,12 @@ async fn start_session(
     }
     .map_err(|_| SessionError::SetupTimeout("DESCRIBE"))??;
     stats.beat();
-    let stream_index = session
+    let offer: Vec<(&str, &str)> = session
         .streams()
         .iter()
-        .position(|s| s.media() == "video" && s.encoding_name().eq_ignore_ascii_case("h265"))
-        .ok_or(SessionError::NoH265Stream)?;
-    let audio_index = if options.audio {
-        session.streams().iter().position(|s| {
-            s.media() == "audio" && s.encoding_name().eq_ignore_ascii_case("mpeg4-generic")
-        })
-    } else {
-        None
-    };
+        .map(|s| (s.media(), s.encoding_name()))
+        .collect();
+    let (stream_index, audio_index) = chosen_streams(&offer, options.audio)?;
     // What else the camera offers (audio, metadata) is not set up; one line
     // each records it, for at most a few.
     for (_, offered) in session
@@ -1355,10 +1382,16 @@ fn signed_micros(at: Instant, anchor: Instant) -> i64 {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::num::NonZeroU64;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use crate::stats::SoundSteps;
     use iris_core::config::TimestampMode;
     use iris_core::time::MediaTicks;
+    use iris_replay::media::Media;
+    use iris_replay::rtsp::MountName;
+    use iris_replay::server::{Mounts, Options, Server};
+    use iris_replay::synth::{self, Plan};
     use tokio::io::AsyncReadExt as _;
     use tokio::net::TcpListener;
     use tokio::sync::oneshot;
@@ -1431,6 +1464,241 @@ mod tests {
             username: String::new(),
             password: String::new(),
         }
+    }
+
+    fn session_for_audio_steps(window: Duration) -> SessionState {
+        let mut session = session_state_with_timing(3000, 500);
+        session.watches = Watches::new(window, false);
+        session.audio = Some(AudioTrack {
+            index: 0,
+            key: StreamKey {
+                camera: "cam1".parse().unwrap(),
+                kind: StreamKind::Audio,
+            },
+            assembler: Some(AudioAssembler::new(
+                sample_entry_for_test(),
+                48_000,
+                1024,
+                3000,
+            )),
+            refused: false,
+            cadence: Cadence::default(),
+            frames: 0,
+            live: None,
+        });
+        session
+    }
+
+    /// Notes a window's eight pairs of sender reports and one audio frame
+    /// whose stamps agree with the video fragment's.
+    fn note_a_reported_window(session: &mut SessionState) {
+        session.watches.place.audio_frame(0, 0);
+        for _ in 0..8 {
+            session
+                .watches
+                .place
+                .audio_report(0, WallUs::new(1_000_000));
+            session
+                .watches
+                .place
+                .video_report(1_000_000, WallUs::new(1_000_000));
+        }
+    }
+
+    /// The steps said over twenty-four judged windows, each with a late report.
+    fn steps_said_over_24_windows(window: Duration) -> SoundSteps {
+        let mut session = session_for_audio_steps(window);
+        let stats = StreamStats::new();
+        let window_ticks = session.watches.window_ticks;
+        for k in 0..=47 {
+            note_a_reported_window(&mut session);
+            let decode_time = k * window_ticks;
+            session.watches.video_stamp = i64::try_from(decode_time).unwrap();
+            let span = VideoSpan {
+                decode_time,
+                duration: window_ticks,
+                wall: WallUs::new(1_000_000),
+                raw_rtp: u32::try_from(decode_time).unwrap(),
+                new_run: false,
+            };
+            session.place_audio(&span, &stats);
+        }
+        stats.sound_steps_said()
+    }
+
+    /// The rule counts the windows an hour by the window length: with four
+    /// windows an hour six steps pass, and with thirteen the fifth counted
+    /// step stops the run.
+    #[test]
+    fn steps_an_hour_follow_the_window_length() {
+        assert_eq!(
+            steps_said_over_24_windows(Duration::from_mins(15)).left_out,
+            10
+        );
+        assert_eq!(
+            steps_said_over_24_windows(Duration::from_micros(266_666_667)).left_out,
+            7
+        );
+        assert_eq!(
+            steps_said_over_24_windows(Duration::from_secs(324)).left_out,
+            10
+        );
+    }
+
+    /// A frame that reports lost packets before it adds one to the stream's
+    /// loss events, and a frame without loss adds none.
+    #[tokio::test]
+    async fn packet_loss_is_counted_once_per_frame() {
+        let plan = Plan {
+            gops: 4,
+            frames_per_gop: 10,
+            idr_len: 20_000,
+            trail_len: 2_000,
+            ..Plan::default()
+        };
+        let media = Arc::new(Media::from_bytes(synth::recording(plan).unwrap()).unwrap());
+        let mounts = Mounts::from([(MountName::try_new("cam").unwrap(), Arc::clone(&media))]);
+        let server = Server::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            mounts,
+            Options {
+                drop_every: Some(NonZeroU64::new(5).unwrap()),
+                ..Options::default()
+            },
+        )
+        .await
+        .unwrap();
+        let address = server.local_addr().unwrap();
+        let server_task = tokio::spawn(server.run());
+        let source = StreamSource {
+            key: stream_key("cam1"),
+            url: format!("rtsp://{address}/cam").parse().unwrap(),
+            username: String::new(),
+            password: String::new(),
+        };
+        let options = IngestOptions::default();
+        let stats = StreamStats::new();
+        let shutdown = CancellationToken::new();
+        let StartedSession {
+            mut demuxed,
+            nominal,
+            stream_index,
+            ..
+        } = tokio::time::timeout(
+            Duration::from_secs(2),
+            start_session(&source, &options, &stats, &shutdown),
+        )
+        .await
+        .expect("setup answered")
+        .expect("session started")
+        .expect("a session");
+        let mut session = session_state_with_timing(nominal.unwrap_or(3000), 500);
+        session.stream_index = stream_index;
+        let sink = CountingSink {
+            calls: AtomicUsize::new(0),
+            reject: false,
+        };
+        let lost = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut lost = 0u64;
+            let mut clean = 0u64;
+            while lost == 0 || clean == 0 || lost == clean {
+                if let Ok(CodecItem::VideoFrame(frame)) =
+                    demuxed.next().await.expect("a stream item")
+                {
+                    let has_loss = frame.loss() > 0;
+                    if has_loss {
+                        lost += 1;
+                    } else {
+                        clean += 1;
+                    }
+                    let _ = session.on_frame(frame, &demuxed, &source, &options, &sink, &stats);
+                }
+            }
+            lost
+        })
+        .await
+        .expect("lost frames");
+        assert_eq!(stats.loss_events(), lost);
+        server_task.abort();
+    }
+
+    /// An audio frame received once adds one to the track's frame count,
+    /// which selects the cadence log's groups of 125 frames.
+    #[tokio::test]
+    async fn an_audio_frame_is_counted_once() {
+        let plan = Plan {
+            gops: 4,
+            frames_per_gop: 10,
+            idr_len: 20_000,
+            trail_len: 2_000,
+            ..Plan::default()
+        };
+        let media = Arc::new(Media::from_bytes(synth::recording(plan).unwrap()).unwrap());
+        let mounts = Mounts::from([(MountName::try_new("cam").unwrap(), Arc::clone(&media))]);
+        let server = Server::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            mounts,
+            Options {
+                audio_sample_rate: Some(64_000),
+                ..Options::default()
+            },
+        )
+        .await
+        .unwrap();
+        let address = server.local_addr().unwrap();
+        let server_task = tokio::spawn(server.run());
+        let source = StreamSource {
+            key: stream_key("cam1"),
+            url: format!("rtsp://{address}/cam").parse().unwrap(),
+            username: String::new(),
+            password: String::new(),
+        };
+        let options = IngestOptions {
+            audio: true,
+            ..IngestOptions::default()
+        };
+        let stats = StreamStats::new();
+        let shutdown = CancellationToken::new();
+        let StartedSession {
+            mut demuxed,
+            nominal,
+            audio_index,
+            ..
+        } = tokio::time::timeout(
+            Duration::from_secs(2),
+            start_session(&source, &options, &stats, &shutdown),
+        )
+        .await
+        .expect("setup answered")
+        .expect("session started")
+        .expect("a session");
+        let mut session = session_state_with_timing(nominal.unwrap_or(3000), 500);
+        session.audio = Some(AudioTrack {
+            index: audio_index.expect("audio offered"),
+            key: StreamKey {
+                camera: "cam1".parse().unwrap(),
+                kind: StreamKind::Audio,
+            },
+            assembler: None,
+            refused: false,
+            cadence: Cadence::default(),
+            frames: 0,
+            live: None,
+        });
+        let frame = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(CodecItem::AudioFrame(frame)) =
+                    demuxed.next().await.expect("a stream item")
+                {
+                    break frame;
+                }
+            }
+        })
+        .await
+        .expect("an audio frame");
+        session.on_audio(&frame, &demuxed, &stats);
+        assert_eq!(session.audio.as_ref().expect("audio track").frames, 1);
+        server_task.abort();
     }
 
     #[test]
@@ -1535,6 +1803,21 @@ mod tests {
         server.abort();
     }
 
+    /// Dropping the last ticker clone aborts its task: a waiter registered
+    /// before the drop never wakes.
+    #[tokio::test]
+    async fn dropping_the_ticker_stops_its_task() {
+        let ticker = ReadTicker::spawn(Duration::from_millis(5));
+        let notify = Arc::clone(&ticker.notify);
+        let notified = notify.notified();
+        drop(ticker);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), notified)
+                .await
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn the_ticker_wakes_waiters_at_each_interval() {
         let ticker = ReadTicker::spawn(Duration::from_millis(5));
@@ -1544,6 +1827,25 @@ mod tests {
         let elapsed = started.elapsed();
         assert!(elapsed >= Duration::from_millis(5), "{elapsed:?}");
         assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    /// `aligned_tick` gives the first multiple of the interval after the
+    /// shared epoch's elapsed time, not a multiple before it.
+    #[test]
+    fn aligned_tick_is_the_next_multiple_after_the_epoch() {
+        let interval = Duration::from_millis(1);
+        // Initialize the shared epoch, then let elapsed time pass the interval
+        // so a tick before the epoch is distinguishable from the next one.
+        let _ = aligned_tick(interval);
+        std::thread::sleep(Duration::from_millis(20));
+        let before = Instant::now();
+        let tick = aligned_tick(interval);
+        let after = Instant::now();
+        assert!(tick > before, "{tick:?} is not after {before:?}");
+        assert!(
+            tick.duration_since(before) <= interval + after.duration_since(before),
+            "{tick:?} is more than {interval:?} past {before:?}"
+        );
     }
 
     #[test]
@@ -1592,6 +1894,32 @@ mod tests {
             changed_parameter_nominal(Some(3000), Some(6000), false),
             None
         );
+    }
+
+    /// The delay of a stream at an attempt is the same in every build and run,
+    /// so that a change of the mixing shows.
+    #[test]
+    fn the_jitter_of_a_stream_at_an_attempt_is_a_fixed_delay() {
+        let main = stream_key("cam1");
+        let porch_sub = StreamKey {
+            camera: "porch".parse().expect("camera id"),
+            kind: StreamKind::Sub,
+        };
+        let cases = [
+            (Duration::from_secs(1), &main, 0u64, 926_000u64),
+            (Duration::from_secs(1), &main, 7, 1_123_000),
+            (Duration::from_secs(1), &porch_sub, 3, 837_000),
+            (Duration::from_secs(10), &main, 0, 9_260_000),
+            (Duration::from_secs(10), &main, 7, 11_230_000),
+            (Duration::from_secs(10), &porch_sub, 3, 8_370_000),
+        ];
+        for (base, key, attempt, micros) in cases {
+            assert_eq!(
+                jittered(base, key, attempt),
+                Duration::from_micros(micros),
+                "{base:?} attempt {attempt}",
+            );
+        }
     }
 
     #[test]
@@ -1663,6 +1991,29 @@ mod tests {
     }
 
     #[test]
+    fn a_session_that_ran_the_threshold_is_healthy() {
+        assert!(ran_healthy(HEALTHY_SESSION));
+    }
+
+    #[test]
+    fn a_session_that_ran_a_nanosecond_less_is_not_healthy() {
+        let less = HEALTHY_SESSION
+            .checked_sub(Duration::from_nanos(1))
+            .expect("the threshold exceeds one nanosecond");
+        assert!(!ran_healthy(less));
+    }
+
+    #[test]
+    fn a_session_that_ran_longer_is_healthy() {
+        assert!(ran_healthy(HEALTHY_SESSION * 2));
+    }
+
+    #[test]
+    fn a_session_that_ended_at_once_is_not_healthy() {
+        assert!(!ran_healthy(Duration::ZERO));
+    }
+
+    #[test]
     fn wall_clock_maps_instants_in_both_directions() {
         let mut clock = WallClock::new();
         let anchor = clock.instant;
@@ -1686,6 +2037,22 @@ mod tests {
                 .micros_since(wall),
             -3_000
         );
+    }
+
+    /// A realtime step of exactly `CLOCK_STEP_US` is not larger than it, so
+    /// the clock accepts it.
+    #[test]
+    fn wall_clock_step_at_the_limit_is_not_a_step() {
+        let instant = Instant::now();
+        let wall = WallUs::new(1_000_000_000);
+        let mut clock = WallClock { instant, wall };
+        let realtime = wall.offset(i64::try_from(CLOCK_STEP_US).unwrap());
+        assert_eq!(
+            clock.wall_at_sample(instant, instant, realtime).unwrap(),
+            realtime
+        );
+        assert_eq!(clock.wall, realtime);
+        assert_eq!(clock.instant, instant);
     }
 
     #[test]
@@ -1719,6 +2086,19 @@ mod tests {
         );
         assert_eq!(clock.wall, realtime);
         assert_eq!(clock.instant, sample);
+    }
+
+    /// A gap logged between sessions counts one gap.
+    #[test]
+    fn a_reconnect_gap_is_counted_once() {
+        let stats = StreamStats::new();
+        log_reconnect_gap(
+            &stream_key("cam1"),
+            WallUs::new(1_000_000),
+            WallUs::new(3_000_000),
+            &stats,
+        );
+        assert_eq!(stats.gaps(), 1);
     }
 
     /// The stream's hold counters are the assembler's totals, fragment
@@ -1801,6 +2181,44 @@ mod tests {
         );
     }
 
+    /// Each closed fragment adds only the snaps it made since the last close.
+    #[test]
+    fn snap_counts_add_only_the_new_snaps_of_each_fragment() {
+        let mut session = session_state_with_timing(45_000, 150);
+        let sink = CountingSink {
+            calls: AtomicUsize::new(0),
+            reject: false,
+        };
+        let stats = StreamStats::new();
+        let source = source_for_test();
+        for (index, raw_ts) in [0, 45_000, 90_000, 200_000].into_iter().enumerate() {
+            assert!(
+                session
+                    .assembler
+                    .as_mut()
+                    .expect("assembler")
+                    .push(pending_frame(raw_ts, index as i64))
+                    .is_none()
+            );
+        }
+        session.flush(&sink, &source, &stats);
+        assert_eq!(stats.snaps(), 1);
+        for (index, raw_ts) in [200_000, 245_000, 290_000, 400_000].into_iter().enumerate() {
+            assert!(
+                session
+                    .assembler
+                    .as_mut()
+                    .expect("assembler")
+                    .push(pending_frame(raw_ts, index as i64))
+                    .is_none()
+            );
+        }
+        session.flush(&sink, &source, &stats);
+        let assembler = session.assembler.as_ref().expect("assembler");
+        assert_eq!(assembler.snap_count(), 2);
+        assert_eq!(stats.snaps(), 2);
+    }
+
     #[test]
     fn final_flush_accounts_for_snap_and_sink_rejection_once() {
         let mut session = session_state_with_timing(45_000, 150);
@@ -1854,5 +2272,73 @@ mod tests {
             LogSafe(&error).to_string(),
             "DESCRIBE not answered within 15s"
         );
+    }
+
+    /// The video stream is the first stream of the offer whose media is
+    /// `video` and whose encoding is H.265 in any case; an offer without one
+    /// is refused.
+    #[test]
+    fn the_video_stream_is_the_first_h265_video_of_the_offer() {
+        let offer = [
+            ("audio", "mpeg4-generic"),
+            ("video", "h264"),
+            ("video", "H265"),
+            ("video", "h265"),
+        ];
+        assert!(matches!(chosen_streams(&offer, false), Ok((2, None))));
+    }
+
+    /// An H.265 stream whose media is not `video` is not the video stream,
+    /// and an offer with none is refused.
+    #[test]
+    fn an_offer_whose_h265_stream_is_not_video_is_refused() {
+        let offer = [("audio", "h265"), ("video", "h264")];
+        assert!(matches!(
+            chosen_streams(&offer, false),
+            Err(SessionError::NoH265Stream)
+        ));
+    }
+
+    /// The audio stream is the first stream whose media is `audio` and whose
+    /// encoding is AAC in any case.
+    #[test]
+    fn the_audio_stream_is_the_first_aac_audio_of_the_offer() {
+        let offer = [
+            ("video", "h265"),
+            ("audio", "pcma"),
+            ("audio", "MPEG4-GENERIC"),
+            ("audio", "mpeg4-generic"),
+        ];
+        assert!(matches!(chosen_streams(&offer, true), Ok((0, Some(2)))));
+    }
+
+    /// A video stream named `mpeg4-generic` is not an audio stream.
+    #[test]
+    fn a_video_stream_named_mpeg4_generic_is_no_audio_stream() {
+        let offer = [("video", "mpeg4-generic"), ("video", "h265")];
+        assert!(matches!(chosen_streams(&offer, true), Ok((1, None))));
+    }
+
+    /// An offer without AAC audio has no audio stream.
+    #[test]
+    fn an_offer_without_aac_audio_has_no_audio_stream() {
+        let offer = [("video", "h265"), ("audio", "pcma")];
+        assert!(matches!(chosen_streams(&offer, true), Ok((0, None))));
+    }
+
+    /// No audio stream is chosen when none is asked for.
+    #[test]
+    fn no_audio_stream_is_chosen_when_none_is_asked_for() {
+        let offer = [("video", "h265"), ("audio", "mpeg4-generic")];
+        assert!(matches!(chosen_streams(&offer, false), Ok((0, None))));
+    }
+
+    /// An empty offer has no video stream and is refused.
+    #[test]
+    fn an_empty_offer_is_refused() {
+        assert!(matches!(
+            chosen_streams(&[], false),
+            Err(SessionError::NoH265Stream)
+        ));
     }
 }

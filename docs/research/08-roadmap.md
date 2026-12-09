@@ -55,7 +55,8 @@ One SwiftUI app over the Rust library crate `iris-client`, which the Linux viewe
 (`15-apple-clients.md`): WebSocket live through a sample-buffer renderer, HLS timeline via
 `AVPlayer`. A live grid, a focused camera with sound, and playback come first; export sharing,
 thumbnails, PiP, provisioning, and an event list follow. Exit: 150–300 ms live latency on the LAN
-for a view without sound, grid of six tiles on an iPhone, background/foreground decoder recovery.
+for a tile of the grid, grid of six tiles on an iPhone, background/foreground decoder recovery. The
+focused view holds its picture half a second (`15-apple-clients.md` §3.19).
 The three views are built. `15-apple-clients.md` §6 says which exit criteria carry a measurement,
 and §10 what stays unverified.
 

@@ -16,14 +16,18 @@ public final class LiveTile: Identifiable {
     /// The sound of the tile, or nothing for a tile that plays none: a tile of the grid, and
     /// a camera whose sound the daemon does not record.
     public let sound: SoundSwitch?
+    /// Picture in Picture of the view, which a focused view offers where the platform has
+    /// it.
+    public let pictureInPicture: PictureInPicture
 
     /// The id of the camera.
     public nonisolated var id: String { camera.id }
 
     init(
         camera: Camera, kind: StreamKind, view: LiveView, layer: CALayer,
-        sound: SoundSwitch? = nil
+        sound: SoundSwitch? = nil, pictureInPicture: PictureInPicture? = nil
     ) {
+        self.pictureInPicture = pictureInPicture ?? PictureInPicture(floating: nil)
         self.camera = camera
         self.kind = kind
         self.view = view

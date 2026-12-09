@@ -130,6 +130,20 @@ over them.
 - `summary.rs` — the rows, column extremes, means, rates, stalls, and bounded text both
   reports share.
 - `time.rs` — the RFC 3339 helpers every tool uses.
+- `daemon.rs` — the environment that names a daemon: `IRISD_API` its origin and `IRISD_TOKEN`
+  its bearer.
+- `viewer_check.rs` — the `viewer-check` subcommand: the calls, the live feeds, and the export
+  download of the Linux viewer's transport against a daemon. Each answer passes the check of
+  `iris-client`, and the lines print counts and milliseconds. It requires that each init
+  segment's configuration suits its feed, and prints what it configured.
+  `tests/viewer_check.rs` runs the subcommand as a process, with a fake daemon on the loopback
+  for the runs that need one.
+- No text that `viewer-check` prints holds a part of the value of `IRISD_API` or
+  of `IRISD_TOKEN`; a text added to the command keeps that. The origin is parsed through
+  `origin_of`, which gives the refusal of plain HTTP as a fixed text without the host, and
+  a failure of the transport names no URL (`crates/iris-transport`). The five unit tests
+  of `origin_of` and the process tests `a_daemon_that_cannot_be_reached_names_no_origin`
+  and `a_refused_plain_http_origin_names_no_host` hold it.
 - `probe_parser.rs` — the bounded parsers of the camera tools.
 - `stats.rs`, `report.rs`, `sample.rs`, `bench.rs`, `rtsp_probe.rs`, `onvif_call.rs`,
   `gh_commit.rs` — one subcommand each, with `Args` and `run`.

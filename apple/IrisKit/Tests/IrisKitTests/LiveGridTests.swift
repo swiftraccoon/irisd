@@ -33,7 +33,96 @@ private func camera(_ id: String) -> Camera {
     let sound = kind == .main ? view(camera, .audio) : nil
     return LiveTile(
         camera: camera, kind: kind, view: picture, layer: CALayer(),
-        sound: sound.map { SoundSwitch(view: $0, session: CountingSession()) })
+        sound: sound.map { SoundSwitch(view: $0, session: CountingSession()) },
+        pictureInPicture: PictureInPicture(floating: kind == .main ? FakeFloating() : nil))
+}
+
+/// A grid whose camera `b` is focused with its picture floating, and the tile of the focus.
+@MainActor private func floating() throws -> (LiveGrid, LiveTile) {
+    let grid = shown()
+    grid.focus("b")
+    let tile = try #require(grid.focused)
+    tile.pictureInPicture.toggle()
+    #expect(tile.pictureInPicture.isActive)
+    return (grid, tile)
+}
+
+@MainActor @Test func leavingTheFocusBringsBackItsPicture() throws {
+    let (grid, tile) = try floating()
+    grid.unfocus()
+    #expect(!tile.pictureInPicture.isActive)
+}
+
+@MainActor @Test func openingTheRecordingsBringsBackThePictureOfTheFocus() throws {
+    let (grid, _) = recording()
+    grid.focus("b")
+    let tile = try #require(grid.focused)
+    tile.pictureInPicture.toggle()
+    grid.openRecordings(of: "b")
+    #expect(grid.playback != nil && !tile.pictureInPicture.isActive)
+}
+
+@MainActor @Test func aClosedGridBringsBackThePictureOfTheFocus() throws {
+    let (grid, tile) = try floating()
+    grid.close()
+    #expect(!tile.pictureInPicture.isActive)
+}
+
+@MainActor @Test func aFocusedViewKeepsTheAudioForItsPictureWhileItIsFocused() throws {
+    let grid = shown()
+    grid.focus("b")
+    let tile = try #require(grid.focused)
+    #expect(tile.pictureInPicture.isOpen)
+    grid.unfocus()
+    #expect(!tile.pictureInPicture.isOpen)
+}
+
+@MainActor @Test func aFocusedViewThatDoesNotFloatStopsInTheBackground() throws {
+    let grid = shown()
+    grid.focus("b")
+    let tile = try #require(grid.focused)
+    grid.moved(to: .background)
+    #expect(tile.view.phase == .idle)
+}
+
+@MainActor @Test func aFocusedViewWhosePictureFloatsRunsInTheBackground() throws {
+    let (grid, tile) = try floating()
+    grid.moved(to: .background)
+    #expect(tile.view.phase == .connecting && tile.pictureInPicture.isActive)
+}
+
+@MainActor @Test func aPictureThatComesBackInTheBackgroundStopsItsView() throws {
+    let (grid, tile) = try floating()
+    grid.moved(to: .background)
+    tile.pictureInPicture.toggle()
+    #expect(!tile.pictureInPicture.isActive && tile.view.phase == .idle)
+}
+
+@MainActor @Test func aPictureThatFloatsOnceTheSceneIsInTheBackgroundStartsItsView() throws {
+    let grid = shown()
+    grid.focus("b")
+    let tile = try #require(grid.focused)
+    grid.moved(to: .background)
+    tile.pictureInPicture.toggle()
+    #expect(tile.pictureInPicture.isActive && tile.view.phase == .connecting)
+}
+
+@MainActor @Test func theTilesOfTheGridStayStoppedWhileAPictureFloatsInTheBackground() throws {
+    let (grid, _) = try floating()
+    grid.moved(to: .background)
+    #expect(started(grid).isEmpty)
+}
+
+@MainActor @Test func aViewThatLeftTheFocusNoLongerMovesTheGrid() throws {
+    let (grid, tile) = try floating()
+    grid.unfocus()
+    grid.moved(to: .background)
+    tile.pictureInPicture.toggle()
+    #expect(started(grid).isEmpty && tile.view.phase == .idle)
+}
+
+@MainActor @Test func aTileOfTheGridOffersNoPictureInPicture() {
+    #expect(shown().tiles.allSatisfy { !$0.pictureInPicture.isOffered })
 }
 
 /// A grid whose camera `b` is focused, with its sound turned on, and that sound.
@@ -309,11 +398,17 @@ private final class Players {
 
     /// A playback of `camera` whose window is refused as offline, over a player it keeps.
     func playback(of camera: Camera) -> Playback? {
+        guard let export = try? sampleExport(of: camera),
+            let thumbnails = try? sampleThumbnails(of: camera)
+        else {
+            return nil
+        }
         let player = FakePlayer()
         made[camera.id] = player
         return Playback(
             camera: camera, load: { _, _, _ in .failure(.offline) }, player: player,
-            now: { 3_600_000_000 })
+            export: export, thumbnails: thumbnails,
+            keep: { _, _, recording in .success(recording) }, now: { 3_600_000_000 })
     }
 }
 
@@ -430,18 +525,63 @@ private final class Players {
     #expect(grid.focused?.view.phase == .idle)
 }
 
-@MainActor @Test func theBackgroundPausesTheRecordings() async throws {
+/// A grid whose camera `b` plays its recordings, with the players it made.
+@MainActor private func playing() async throws -> (LiveGrid, Players) {
     let players = Players()
     let recorded = try await sampleRecording()
     let grid = LiveGrid(cameras: ["b"].map(camera), cap: 16, make: tile) { camera in
+        guard let export = try? sampleExport(of: camera),
+            let thumbnails = try? sampleThumbnails(of: camera)
+        else {
+            return nil
+        }
         let player = FakePlayer()
         players.made[camera.id] = player
         return Playback(
             camera: camera, load: { _, _, _ in .success(recorded) }, player: player,
-            now: { 3_600_000_000 })
+            export: export, thumbnails: thumbnails,
+            keep: { _, _, recording in .success(recording) }, now: { 3_600_000_000 })
     }
     grid.openRecordings(of: "b")
     await grid.playback?.open()
+    #expect(grid.playback?.phase == .ready)
+    return (grid, players)
+}
+
+@MainActor @Test func theBackgroundPausesTheRecordings() async throws {
+    let (grid, players) = try await playing()
     grid.moved(to: .background)
     #expect(players.made["b"]?.calls.last == "pause")
+}
+
+@MainActor @Test func playbackWhosePictureFloatsPlaysOnInTheBackground() async throws {
+    let (grid, players) = try await playing()
+    grid.playback?.pictureInPicture.toggle()
+    grid.moved(to: .background)
+    #expect(grid.playback?.pictureInPicture.isActive == true)
+    #expect(players.made["b"]?.calls.last == "play")
+}
+
+@MainActor @Test func playbackWhosePictureComesBackInTheBackgroundIsPaused() async throws {
+    let (grid, players) = try await playing()
+    grid.playback?.pictureInPicture.toggle()
+    grid.moved(to: .background)
+    grid.playback?.pictureInPicture.toggle()
+    #expect(grid.playback?.pictureInPicture.isActive != true)
+    #expect(players.made["b"]?.calls.last == "pause")
+}
+
+@MainActor @Test func playbackWhosePictureComesBackWhileTheSceneIsActivePlaysOn() async throws {
+    let (grid, players) = try await playing()
+    grid.playback?.pictureInPicture.toggle()
+    grid.playback?.pictureInPicture.toggle()
+    #expect(grid.playback?.pictureInPicture.isActive != true)
+    #expect(players.made["b"]?.calls.last == "play")
+}
+
+@MainActor @Test func playbackThatWasLeftIsNotPausedByItsPicture() async throws {
+    let (grid, _) = try await playing()
+    let playback = try #require(grid.playback)
+    grid.leaveRecordings()
+    #expect(playback.pictureInPicture.onChange == nil)
 }

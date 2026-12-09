@@ -1,4 +1,5 @@
-//! When a live feed connects again, and what it tells its view.
+//! When a live feed connects again, how long a session waits for anything to
+//! arrive, and what it tells its view.
 
 use std::time::Duration;
 
@@ -10,6 +11,15 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 /// The longest pause between attempts while the stream's frames exceed the
 /// message ceiling.
 const MAX_OVERSIZED_DELAY: Duration = Duration::from_secs(60);
+
+/// The longest a live session waits for anything to arrive: the answer to
+/// its handshake, its first message, and each message after.
+///
+/// A session in which nothing arrives for this long has failed, and its feed
+/// hands [`SessionEnd::Failed`] to [`Reconnect::after`]. Ten seconds covers a
+/// session that is well: it is silent for a frame, or for one keyframe
+/// interval after it fell behind (`docs/research/15-apple-clients.md` §3.21).
+pub const LIVE_SILENCE: Duration = Duration::from_secs(10);
 
 /// The status with which the daemon answers the handshake of a stream that has
 /// no live feed.
@@ -51,18 +61,27 @@ pub enum Next {
 
 /// What a live feed tells its view. Its variants are a closed set, which
 /// every consumer handles whole. The example on [`Reconnect`] sends each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FeedEvent {
     /// The feed's session ended; the view restarts its decoder, so that the
     /// next session's init segment meets a clean one.
     Restart,
+    /// The feed's session failed, or the daemon refused it; the feed connects
+    /// again after `retry_in`. The view shows `reason` until the feed is
+    /// [`FeedEvent::Live`] again.
+    Failed {
+        /// Why the session failed, in the words of what refused it.
+        reason: String,
+        /// The pause before the next attempt.
+        retry_in: Duration,
+    },
     /// A live frame exceeded the protocol's message ceiling; the feed retries
     /// after `retry_in`, doubling the pause while the condition lasts.
     Oversized {
         /// The pause before the next attempt.
         retry_in: Duration,
     },
-    /// The feed delivers video again after an oversized frame.
+    /// The feed delivers video again after an oversized frame or a failed session.
     Live,
 }
 
@@ -93,14 +112,28 @@ pub enum FeedEvent {
 /// use iris_core::id::StreamKind;
 ///
 /// /// The events a feed sends its view after a session that ended as `end`,
-/// /// or none when it connects no more.
-/// fn sent(policy: &mut Reconnect, end: SessionEnd) -> Option<Vec<FeedEvent>> {
+/// /// or none when it connects no more. `reason` is the text of the error
+/// /// that ended the session, when one did.
+/// fn sent(
+///     policy: &mut Reconnect,
+///     end: SessionEnd,
+///     reason: Option<&str>,
+/// ) -> Option<Vec<FeedEvent>> {
 ///     match policy.after(end) {
 ///         Next::Retry(retry_in) if end == SessionEnd::Oversized => {
 ///             let oversized = FeedEvent::Oversized { retry_in };
 ///             Some(vec![oversized, FeedEvent::Restart])
 ///         }
-///         Next::Retry(_) => Some(vec![FeedEvent::Restart]),
+///         Next::Retry(retry_in) => match reason {
+///             Some(reason) => {
+///                 let failed = FeedEvent::Failed {
+///                     reason: reason.to_owned(),
+///                     retry_in,
+///                 };
+///                 Some(vec![failed, FeedEvent::Restart])
+///             }
+///             None => Some(vec![FeedEvent::Restart]),
+///         },
 ///         Next::Stop => None,
 ///     }
 /// }
@@ -108,19 +141,48 @@ pub enum FeedEvent {
 /// let mut reconnect = Reconnect::new(StreamKind::Main);
 /// let retry_in = Duration::from_secs(2);
 /// let oversized = vec![FeedEvent::Oversized { retry_in }, FeedEvent::Restart];
-/// assert_eq!(sent(&mut reconnect, SessionEnd::Oversized), Some(oversized));
+/// assert_eq!(
+///     sent(&mut reconnect, SessionEnd::Oversized, None),
+///     Some(oversized)
+/// );
+/// // A failed session tells the view why before the restart.
+/// let failed = FeedEvent::Failed {
+///     reason: "nothing arrived for 10s".into(),
+///     retry_in,
+/// };
+/// assert_eq!(
+///     sent(
+///         &mut reconnect,
+///         SessionEnd::Failed,
+///         Some("nothing arrived for 10s")
+///     ),
+///     Some(vec![failed, FeedEvent::Restart])
+/// );
+/// // A refused video session tells the view the refusal before the restart.
+/// let refused_video = FeedEvent::Failed {
+///     reason: "HTTP error: 403 Forbidden".into(),
+///     retry_in,
+/// };
+/// assert_eq!(
+///     sent(
+///         &mut reconnect,
+///         SessionEnd::Refused { status: 403 },
+///         Some("HTTP error: 403 Forbidden")
+///     ),
+///     Some(vec![refused_video, FeedEvent::Restart])
+/// );
 /// // The next session announces video's return when its sink takes a
 /// // fragment, and that ends the back-off.
 /// let announce = reconnect.is_backing_off().then_some(FeedEvent::Live);
 /// assert_eq!(announce, Some(FeedEvent::Live));
 /// reconnect.delivered();
-/// let closed = sent(&mut reconnect, SessionEnd::Closed);
+/// let closed = sent(&mut reconnect, SessionEnd::Closed, None);
 /// assert_eq!(closed, Some(vec![FeedEvent::Restart]));
 ///
 /// // The daemon answers 404 for the sound of a camera that records none.
 /// let mut sound = Reconnect::new(StreamKind::Audio);
 /// let refused = SessionEnd::Refused { status: 404 };
-/// assert_eq!(sent(&mut sound, refused), None);
+/// assert_eq!(sent(&mut sound, refused, None), None);
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Reconnect {
@@ -195,6 +257,11 @@ mod tests {
     use super::*;
 
     const TWO_SECONDS: Duration = Duration::from_secs(2);
+
+    #[test]
+    fn the_limit_of_silence_is_ten_seconds() {
+        assert_eq!(LIVE_SILENCE, Duration::from_secs(10));
+    }
 
     #[test]
     fn a_closed_or_failed_session_retries_in_two_seconds() {

@@ -10,10 +10,10 @@ use iris_core::time::WallUs;
 use url::Url;
 
 use crate::api::{
-    ApiError, Camera, DiscoveredDevice, EventRecord, MAX_CAMERAS, MAX_DISCOVERED_DEVICES,
-    MAX_DISPLAY_STRING_BYTES, MAX_ENDPOINT_CHARS, MAX_EVENTS, MAX_HOST_BYTES, MAX_LABEL_CHARS,
-    MAX_PROFILE_STREAMS, MAX_RANGE_US, MAX_SEGMENTS, MAX_STREAM_URL_BYTES, ProfileStream, Rule,
-    Segment,
+    ApiError, Camera, DiscoveredDevice, EventCursor, EventRecord, MAX_CAMERAS,
+    MAX_DISCOVERED_DEVICES, MAX_DISPLAY_STRING_BYTES, MAX_ENDPOINT_CHARS, MAX_EVENTS,
+    MAX_HOST_BYTES, MAX_LABEL_CHARS, MAX_PROFILE_STREAMS, MAX_RANGE_US, MAX_SEGMENTS,
+    MAX_STREAM_URL_BYTES, ProfileStream, Rule, Segment,
 };
 use crate::vod::PlaybackFragment;
 
@@ -128,9 +128,10 @@ pub fn is_valid_device_host(host: &str) -> bool {
         && !host.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-/// What is wrong with a camera's stream URL, as [`rtsp_url_problem`] finds
-/// it. Its text completes a sentence that names the URL: "the RTSP URL names
-/// no host".
+/// What is wrong with a camera's stream URL: what [`rtsp_url_problem`] finds,
+/// or a host the daemon refuses ([`iris_core::config::is_valid_host`]), which
+/// the forms find. Its text completes a sentence that names the URL: "the
+/// RTSP URL names no host".
 ///
 /// # Example
 ///
@@ -157,6 +158,9 @@ pub enum StreamUrlProblem {
     OtherScheme,
     /// The URL names no host: "names no host".
     NoHost,
+    /// The host is not a plain name or address the daemon takes: "names a
+    /// host that is not a plain name or address".
+    BadHost,
     /// The URL carries userinfo: "cannot carry credentials; enter them as
     /// the username and password".
     Userinfo,
@@ -172,6 +176,7 @@ impl fmt::Display for StreamUrlProblem {
             Self::NotAUrl => f.write_str("is not a URL"),
             Self::OtherScheme => f.write_str("must start with rtsp://"),
             Self::NoHost => f.write_str("names no host"),
+            Self::BadHost => f.write_str("names a host that is not a plain name or address"),
             Self::Userinfo => {
                 f.write_str("cannot carry credentials; enter them as the username and password")
             }
@@ -182,11 +187,12 @@ impl fmt::Display for StreamUrlProblem {
 
 /// What is wrong with `url` as a camera stream URL, or `None` for a usable one:
 /// `rtsp://` with a host, without userinfo or a fragment, and at most
-/// [`MAX_STREAM_URL_BYTES`]. The checks run in the order the
+/// [`MAX_STREAM_URL_BYTES`]. The checks it makes run in the order the
 /// [`StreamUrlProblem`] variants are declared, and the first that fails is the
 /// problem. The daemon applies the same rule to the URLs a camera advertises
-/// and refuses credentials in configured URLs. The example on
-/// [`StreamUrlProblem`] finds a problem with one URL and none with another.
+/// and refuses credentials in configured URLs; the forms also refuse a host
+/// the daemon does not take ([`iris_core::config::is_valid_host`]). The example
+/// on [`StreamUrlProblem`] finds a problem with one URL and none with another.
 #[must_use]
 pub fn rtsp_url_problem(url: &str) -> Option<StreamUrlProblem> {
     parse_stream_url(url).err()
@@ -495,17 +501,19 @@ pub fn validate_event(event: &EventRecord) -> Result<(), ApiError> {
     )
 }
 
-/// Checks a page of events asked for `window` with `limit`: `limit` is 1 to
-/// [`MAX_EVENTS`], and the page holds at most `limit` events. Each event
-/// passes [`validate_event`], falls inside the window, and carries an id that
-/// no other event does.
+/// Checks a page of events asked for `window`, `after`, and `limit`: `limit`
+/// is 1 to [`MAX_EVENTS`], and the page holds at most `limit` events. Each
+/// event passes [`validate_event`], falls inside the window, and carries an
+/// id that no other event does. The events are strictly after one another in
+/// (`nvr_time`, id) order, and, with `after`, the first is strictly after
+/// that cursor's pair, which the daemon treats as exclusive.
 ///
 /// # Errors
 ///
 /// [`ApiError::Invalid`] with the first rule the page breaks:
 /// [`Rule::EventPageLimit`], [`Rule::TooManyEvents`], then for each event in
-/// turn [`Rule::EventKindLabel`], [`Rule::EventOutsideWindow`], and
-/// [`Rule::DuplicateEventId`].
+/// turn [`Rule::EventKindLabel`], [`Rule::EventOutsideWindow`],
+/// [`Rule::DuplicateEventId`], and [`Rule::EventsOutOfOrder`].
 ///
 /// # Example
 ///
@@ -522,9 +530,16 @@ pub fn validate_event(event: &EventRecord) -> Result<(), ApiError> {
 ///     nvr_time: WallUs::new(5_000_000),
 ///     retain_until: None,
 /// };
-/// api::validate_events(&[motion.clone()], window, 100)?;
+/// api::validate_events(&[motion.clone()], window, None, 100)?;
+/// let later = EventRecord {
+///     id: EventId::try_new(8)?,
+///     kind: EventKind::Named("motion".to_owned()),
+///     nvr_time: WallUs::new(6_000_000),
+///     retain_until: None,
+/// };
+/// api::validate_events(&[later], window, Some(motion.cursor()), 100)?;
 /// let twice = [motion.clone(), motion];
-/// let Err(refused) = api::validate_events(&twice, window, 100) else {
+/// let Err(refused) = api::validate_events(&twice, window, None, 100) else {
 ///     return Err("an id twice is refused".into());
 /// };
 /// assert_eq!(refused.to_string(), "duplicate event id in response");
@@ -533,12 +548,14 @@ pub fn validate_event(event: &EventRecord) -> Result<(), ApiError> {
 pub fn validate_events(
     events: &[EventRecord],
     window: Window,
+    after: Option<EventCursor>,
     limit: usize,
 ) -> Result<(), ApiError> {
     let (from, to) = (window.from(), window.to());
     require((1..=MAX_EVENTS).contains(&limit), Rule::EventPageLimit)?;
     require(events.len() <= limit, Rule::TooManyEvents)?;
     let mut ids = HashSet::with_capacity(events.len());
+    let mut previous = after.map(|cursor| (cursor.time, cursor.id.get()));
     for event in events {
         validate_event(event)?;
         require(
@@ -546,6 +563,12 @@ pub fn validate_events(
             Rule::EventOutsideWindow,
         )?;
         require(ids.insert(event.id), Rule::DuplicateEventId)?;
+        let pair = (event.nvr_time, event.id.get());
+        require(
+            previous.is_none_or(|previous| pair > previous),
+            Rule::EventsOutOfOrder,
+        )?;
+        previous = Some(pair);
     }
     Ok(())
 }
@@ -756,23 +779,33 @@ mod tests {
 
     #[test]
     fn events_inside_the_window_are_accepted() {
-        assert!(validate_events(&[event(1, 5)], window(0, 10), 1).is_ok());
+        assert!(validate_events(&[event(1, 5)], window(0, 10), None, 1).is_ok());
     }
 
     #[test]
     fn events_outside_the_window_are_refused() {
         assert_eq!(
-            refusal(validate_events(&[event(1, i64::MAX)], window(0, 10), 1)),
+            refusal(validate_events(
+                &[event(1, i64::MAX)],
+                window(0, 10),
+                None,
+                1
+            )),
             "event is outside the requested window"
         );
     }
 
     #[test]
     fn an_event_belongs_to_the_window_from_its_start_to_before_its_end() {
-        assert!(validate_events(&[event(1, 0), event(2, 9)], window(0, 10), 2).is_ok());
+        assert!(validate_events(&[event(1, 0), event(2, 9)], window(0, 10), None, 2).is_ok());
         for outside in [-1, 10] {
             assert_eq!(
-                refusal(validate_events(&[event(1, outside)], window(0, 10), 1)),
+                refusal(validate_events(
+                    &[event(1, outside)],
+                    window(0, 10),
+                    None,
+                    1
+                )),
                 "event is outside the requested window",
                 "{outside}"
             );
@@ -781,10 +814,10 @@ mod tests {
 
     #[test]
     fn an_event_page_limit_outside_one_to_the_maximum_is_refused() {
-        assert!(validate_events(&[], window(0, 10), MAX_EVENTS).is_ok());
+        assert!(validate_events(&[], window(0, 10), None, MAX_EVENTS).is_ok());
         for limit in [0, MAX_EVENTS + 1] {
             assert_eq!(
-                refusal(validate_events(&[], window(0, 10), limit)),
+                refusal(validate_events(&[], window(0, 10), None, limit)),
                 "invalid event page limit",
                 "{limit}"
             );
@@ -797,6 +830,7 @@ mod tests {
             refusal(validate_events(
                 &[event(1, 5), event(2, 6)],
                 window(0, 10),
+                None,
                 1
             )),
             "too many events in response"
@@ -809,6 +843,58 @@ mod tests {
             refusal(validate_events(
                 &[event(1, 5), event(1, 6)],
                 window(0, 10),
+                None,
+                2
+            )),
+            "duplicate event id in response"
+        );
+    }
+
+    #[test]
+    fn events_in_order_by_time_then_by_id_are_accepted() {
+        assert!(
+            validate_events(
+                &[event(1, 5), event(2, 5), event(3, 6)],
+                window(0, 10),
+                None,
+                3
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn events_out_of_order_are_refused() {
+        for events in [[event(2, 6), event(1, 5)], [event(2, 5), event(1, 5)]] {
+            assert_eq!(
+                refusal(validate_events(&events, window(0, 10), None, 2)),
+                "events are out of order in response",
+                "{events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_starts_after_its_cursor() {
+        let cursor = event(4, 5).cursor();
+        assert!(validate_events(&[event(5, 5)], window(0, 10), Some(cursor), 1).is_ok());
+        assert!(validate_events(&[event(1, 6)], window(0, 10), Some(cursor), 1).is_ok());
+        for refused in [[event(3, 5)], [event(9, 4)], [event(4, 5)]] {
+            assert_eq!(
+                refusal(validate_events(&refused, window(0, 10), Some(cursor), 1)),
+                "events are out of order in response",
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_id_twice_is_reported_before_the_order() {
+        assert_eq!(
+            refusal(validate_events(
+                &[event(1, 5), event(1, 5)],
+                window(0, 10),
+                None,
                 2
             )),
             "duplicate event id in response"
@@ -819,7 +905,7 @@ mod tests {
     #[test]
     fn the_event_page_limit_is_checked_before_the_count() {
         assert_eq!(
-            refusal(validate_events(&[event(1, 5)], window(0, 10), 0)),
+            refusal(validate_events(&[event(1, 5)], window(0, 10), None, 0)),
             "invalid event page limit"
         );
     }
@@ -832,7 +918,12 @@ mod tests {
             ..event(1, 5)
         };
         assert_eq!(
-            refusal(validate_events(&[blank, event(2, 6)], window(0, 10), 1)),
+            refusal(validate_events(
+                &[blank, event(2, 6)],
+                window(0, 10),
+                None,
+                1
+            )),
             "too many events in response"
         );
     }
@@ -845,7 +936,7 @@ mod tests {
             ..event(1, 50)
         };
         assert_eq!(
-            refusal(validate_events(&[blank], window(0, 10), 1)),
+            refusal(validate_events(&[blank], window(0, 10), None, 1)),
             "invalid event kind in response"
         );
     }
@@ -858,6 +949,7 @@ mod tests {
             refusal(validate_events(
                 &[event(1, 5), event(1, 50)],
                 window(0, 10),
+                None,
                 2
             )),
             "event is outside the requested window"
@@ -877,7 +969,12 @@ mod tests {
                 ..event(1, 5)
             };
             assert_eq!(
-                refusal(validate_events(slice::from_ref(&broken), window(0, 10), 1)),
+                refusal(validate_events(
+                    slice::from_ref(&broken),
+                    window(0, 10),
+                    None,
+                    1
+                )),
                 "invalid event kind in response",
                 "{broken:?}"
             );

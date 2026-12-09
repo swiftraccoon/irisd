@@ -190,6 +190,14 @@ fn oversized_label(name: &str, camera: &CameraId, retry_in: Duration) -> String 
     )
 }
 
+/// The label of a tile whose feed failed and connects again.
+fn failed_label(name: &str, camera: &CameraId, reason: &str, retry_in: Duration) -> String {
+    format!(
+        "{name} ({camera}): the feed failed: {reason}; retrying in {} s",
+        retry_in.as_secs()
+    )
+}
+
 /// A running branch and the feed task that fills it.
 #[derive(Debug)]
 struct Running {
@@ -483,6 +491,9 @@ impl Tile {
                         FeedEvent::Oversized { retry_in } => {
                             label.set_label(&oversized_label(&name, &camera, retry_in));
                         }
+                        FeedEvent::Failed { reason, retry_in } => {
+                            label.set_label(&failed_label(&name, &camera, &reason, retry_in));
+                        }
                         FeedEvent::Live => label.set_label(&format!("{name} ({camera})")),
                     }
                 }
@@ -557,6 +568,19 @@ mod tests {
                 Duration::from_secs(8)
             ),
             "Front (cam1): a live frame exceeds the 16 MiB limit; retrying in 8 s"
+        );
+    }
+
+    #[test]
+    fn the_failed_state_names_the_reason_with_the_retry() {
+        assert_eq!(
+            failed_label(
+                "Front",
+                &CameraId::try_new("cam1").unwrap(),
+                "nothing arrived for 10s",
+                Duration::from_secs(2)
+            ),
+            "Front (cam1): the feed failed: nothing arrived for 10s; retrying in 2 s"
         );
     }
 

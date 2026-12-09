@@ -82,9 +82,9 @@ private func head(_ status: UInt16, from finalUrl: String) -> AnswerHead {
     }
 }
 
-/// The URL that the request of a page of 100 events of `cam1` names.
+/// The URL that the request of the first page of the events of `cam1` names.
 private let eventsUrl =
-    "https://nvr.example:8443/api/events?camera=cam1&from=0&to=60000000&limit=100"
+    "https://nvr.example:8443/api/events?camera=cam1&from=0&to=60000000&limit=2000"
 
 /// A motion at 5 s, and an event of the maker at 6 s that is retained.
 private let page = Data(
@@ -93,35 +93,76 @@ private let page = Data(
      {"id":8,"kind":{"other":"NewFile"},"nvr_time":6000000,"retain_until_us":90000000}]
     """.utf8)
 
-@Test func theEventsAreAskedOfTheCameraForTheWindow() throws {
-    let request = try exampleOrigin().events(camera: "cam1", window: minute(), limit: 100)
+@Test func theFirstPageIsAskedOfTheCameraForTheWindow() throws {
+    let pages = try exampleOrigin().eventPages(camera: "cam1", window: minute())
+    let request = try #require(pages.request())
     #expect(request.url() == eventsUrl)
 }
 
-@Test func aPageOfNoEventsIsRefused() throws {
-    #expect(throws: ClientError.Answer(message: "invalid event page limit")) {
-        try exampleOrigin().events(camera: "cam1", window: minute(), limit: 0)
+@Test func aTextThatIsNoCameraIdGivesNoPages() throws {
+    let refusal = ClientError.Answer(
+        message: "camera id \"Front Door\" must be 1-32 characters from [a-z0-9_-]")
+    #expect(throws: refusal) {
+        try exampleOrigin().eventPages(camera: "Front Door", window: minute())
     }
 }
 
 @Test func anEventOfTheAnswerIsGivenAsTheDaemonListedIt() throws {
-    let events = try exampleOrigin().checkEvents(
-        head: head(200, from: eventsUrl), body: page, window: minute(), limit: 100)
+    let pages = try exampleOrigin().eventPages(camera: "cam1", window: minute())
+    let request = try #require(pages.request())
+    try pages.answer(head: head(200, from: request.url()), body: page)
     let motion = EventRecord(
         id: 7, kind: .named("motion"), nvrTime: 5_000_000, retainUntil: nil)
-    #expect(events.first == motion)
+    #expect(pages.events().first == motion)
 }
 
 @Test func aRetainedEventIsGivenWithTheTimeItIsKeptUntil() throws {
-    let events = try exampleOrigin().checkEvents(
-        head: head(200, from: eventsUrl), body: page, window: minute(), limit: 100)
-    #expect(events.last?.retainUntil == 90_000_000)
+    let pages = try exampleOrigin().eventPages(camera: "cam1", window: minute())
+    let request = try #require(pages.request())
+    try pages.answer(head: head(200, from: request.url()), body: page)
+    let kept = try #require(pages.events().last)
+    #expect(kept.kind == .other(other: "NewFile") && kept.nvrTime == 6_000_000)
+    #expect(kept.retainUntil == 90_000_000)
 }
 
-@Test func aPageLongerThanWasAskedIsRefused() throws {
+@Test func thePageAfterAPageIsAskedAfterItsLastEvent() throws {
+    let pages = try exampleOrigin().eventPages(camera: "cam1", window: minute())
+    let request = try #require(pages.request())
+    try pages.answer(head: head(200, from: request.url()), body: page)
+    let next = try #require(pages.request())
+    #expect(next.url().hasSuffix("&limit=2000&after_us=6000000&after_id=8"))
+}
+
+@Test func anEmptyPageEndsThePages() throws {
+    let pages = try exampleOrigin().eventPages(camera: "cam1", window: minute())
+    let request = try #require(pages.request())
+    try pages.answer(head: head(200, from: request.url()), body: page)
+    let next = try #require(pages.request())
+    try pages.answer(head: head(200, from: next.url()), body: Data("[]".utf8))
+    #expect(pages.request() == nil && pages.reachedLimit() == false)
+}
+
+@Test func aRefusedStatusKeepsItsNumber() throws {
+    let pages = try exampleOrigin().eventPages(camera: "cam1", window: minute())
+    let request = try #require(pages.request())
+    let refusal = ClientError.Refused(
+        status: 401,
+        message: "listing the events failed with 401 Unauthorized: the bearer is not valid")
+    #expect(throws: refusal) {
+        try pages.answer(
+            head: head(401, from: request.url()),
+            body: Data(#"{"error":"the bearer is not valid"}"#.utf8))
+    }
+}
+
+@Test func aPageLongerThanThePageLimitIsRefused() throws {
+    let pages = try exampleOrigin().eventPages(camera: "cam1", window: minute())
+    let request = try #require(pages.request())
+    let one = #"{"id":7,"kind":"motion","nvr_time":5000000,"retain_until_us":null}"#
+    let tooMany = Data(
+        ("[" + Array(repeating: one, count: 2_001).joined(separator: ",") + "]").utf8)
     #expect(throws: ClientError.Answer(message: "too many events in response")) {
-        try exampleOrigin().checkEvents(
-            head: head(200, from: eventsUrl), body: page, window: minute(), limit: 1)
+        try pages.answer(head: head(200, from: request.url()), body: tooMany)
     }
 }
 
@@ -285,6 +326,37 @@ private func timeline() throws -> Timeline {
     let extents = try timeline().spanExtents(width: 600)
     let ends = extents.map { [$0.startX.rounded(), $0.endX.rounded()] }
     #expect(ends == [[100, 120], [300, 310]])
+}
+
+@Test func aMarkedRangeHasItsExtentOnTheBar() throws {
+    let extent = try timeline().extent(from: 15_000_000, to: 45_000_000, width: 600)
+    #expect([extent.startX.rounded(), extent.endX.rounded()] == [150, 450])
+}
+
+@Test func aMarkedRangeThatPassesTheWindowEndsAtItsEdges() throws {
+    let extent = try timeline().extent(from: -5_000_000, to: 90_000_000, width: 600)
+    #expect([extent.startX.rounded(), extent.endX.rounded()] == [0, 600])
+}
+
+@Test func twoMarksInOrderGiveTheWindowBetweenThem() throws {
+    let range = try exportWindow(markIn: 5, markOut: 9)
+    #expect(range.map { [$0.fromUs(), $0.toUs()] } == [5, 9])
+}
+
+@Test func oneMarkAloneGivesNoRange() throws {
+    #expect(try exportWindow(markIn: 5, markOut: nil) == nil)
+    #expect(try exportWindow(markIn: nil, markOut: 9) == nil)
+}
+
+@Test func marksTheOtherWayRoundGiveNoRange() throws {
+    #expect(try exportWindow(markIn: 9, markOut: 5) == nil)
+}
+
+@Test func marksFurtherApartThanSevenDaysAreRefusedWithTheTextToShow() {
+    let week: Int64 = 7 * 86_400 * 1_000_000
+    #expect(throws: ClientError.Answer(message: "time range exceeds seven days")) {
+        try exportWindow(markIn: 0, markOut: week + 1)
+    }
 }
 
 @Test func eachEventHasItsPlaceOnTheBar() throws {

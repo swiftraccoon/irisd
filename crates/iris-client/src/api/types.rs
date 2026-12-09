@@ -331,6 +331,19 @@ impl fmt::Debug for VodPlaylist {
     }
 }
 
+/// The pair (`nvr_time`, id) of the last event of an events page, which
+/// `GET /api/events` names as `after_us` and `after_id` to ask for the page
+/// that follows. The daemon's cursor is exclusive: the page after it holds
+/// only events later in (`nvr_time`, id) order. The example on
+/// [`validate_events`](crate::api::validate_events) asks for a page after one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EventCursor {
+    /// The receipt time of the last event, as `after_us` in microseconds.
+    pub time: WallUs,
+    /// The id of the last event, as `after_id`.
+    pub id: EventId,
+}
+
 /// An event as `/api/events` lists it; only the fields the timeline marks.
 /// The example on [`validate_events`](crate::api::validate_events) checks
 /// one.
@@ -347,6 +360,21 @@ pub struct EventRecord {
     /// retained.
     #[serde(rename = "retain_until_us")]
     pub retain_until: Option<WallUs>,
+}
+
+impl EventRecord {
+    /// The [`EventCursor`] of a page that ends with this event: its
+    /// `nvr_time` and its id. The daemon's cursor is exclusive, so the page
+    /// after it holds only events later in (`nvr_time`, id) order. The
+    /// example on [`validate_events`](crate::api::validate_events) asks for
+    /// a page after one.
+    #[must_use]
+    pub fn cursor(&self) -> EventCursor {
+        EventCursor {
+            time: self.nvr_time,
+            id: self.id,
+        }
+    }
 }
 
 /// An event kind as the API serialises [`iris_core::event::EventKind`]: a
@@ -589,6 +617,23 @@ mod tests {
         assert_eq!(
             (events[0].retain_until, events[1].retain_until),
             (None, Some(time(5)))
+        );
+    }
+
+    #[test]
+    fn the_cursor_of_an_event_pairs_its_time_with_its_id() {
+        let event = EventRecord {
+            id: EventId::try_new(7).unwrap(),
+            kind: EventKind::Named("motion".into()),
+            nvr_time: time(5),
+            retain_until: None,
+        };
+        assert_eq!(
+            event.cursor(),
+            EventCursor {
+                time: time(5),
+                id: EventId::try_new(7).unwrap(),
+            }
         );
     }
 

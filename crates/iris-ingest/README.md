@@ -105,7 +105,8 @@ access units exactly once before reconnect or shutdown.
   Frames before the first sync frame are dropped. A discontinuity restarts the decode
   timeline at zero and starts a new run (`04 §7`, `05 §2`).
 - **Sessions.** TCP interleaved only; 15 s setup timeout on DESCRIBE, SETUP, and PLAY;
-  a 30 s inactivity timeout that any RTSP item resets, RTCP sender reports included;
+  a 30 s inactivity timeout measured from the last video frame; sound and RTCP do not postpone
+  it;
   `TEARDOWN` on every exit; RTSP control messages are limited to
   1 MiB for head and body together; timestamp jumps over 10 s end the session; backoff 1 s
   doubling to 30 s with deterministic ±20 % jitter from stream identity and retry attempt,
@@ -217,6 +218,9 @@ access units exactly once before reconnect or shutdown.
   fragment by more than a frame. The fast-start cache retains at most 600 frames and 64 MiB
   of payload from the most recent sync frame; crossing either limit abandons that run until a
   later fitting sync.
+  The cache is replayed to a session only while its newest frame is at most 5 seconds old
+  (`RECENT_AGE`); a session opened during a stall waits for the next frame. A stream that is
+  well publishes a frame many times a second, so the age limit withholds nothing from it.
   Subscriber fan-out retains each frame once, bounded by the configured frame capacity
   and 64 MiB of payload per stream, and retains no fan-out payload without subscribers.
   Overflow reports lag and delivery resumes at the next sync frame

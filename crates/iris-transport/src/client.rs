@@ -13,15 +13,15 @@ use std::fmt;
 use std::time::Duration;
 
 use iris_client::api::{
-    Answer, ApiError, BodyRead, Call, Camera, DiscoveredDevice, EventId, EventRecord, HttpRequest,
-    NewCamera, ProfileStream, READ_IDLE, Retention, STREAM_LOOKUP_READ_IDLE, Segment,
+    Answer, ApiError, BodyRead, Call, Camera, DiscoveredDevice, EventId, EventPages, EventRecord,
+    HttpRequest, NewCamera, ProfileStream, READ_IDLE, Retention, STREAM_LOOKUP_READ_IDLE, Segment,
     StreamUrlsRequest, VodPlaylist, Window, answer,
 };
 use iris_client::origin::ApiOrigin;
 use iris_core::id::{CameraId, StreamKind};
 use iris_core::time::WallUs;
 use iris_tls::ClientConfig;
-use reqwest::header::{self, HeaderValue};
+use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::{Method, RequestBuilder, Response};
 use thiserror::Error;
@@ -119,7 +119,7 @@ pub struct BearerError;
 /// `iris-client` gives. A failure of the transport names the call, with the
 /// error the transport met as its source. The example of [`Client`] tells a
 /// refusal from a failure of the transport.
-#[derive(Debug, Error)]
+#[derive(Error)]
 #[non_exhaustive]
 pub enum ClientError {
     /// `iris-client` refused the request before it was sent, or its answer
@@ -130,7 +130,8 @@ pub enum ClientError {
     /// The transport could not send the request or receive its answer's head:
     /// the connection failed, or the read deadline passed. The text names the
     /// call, such as "listing the cameras", and the source, a
-    /// `reqwest::Error`, says why.
+    /// `reqwest::Error`, says why. The source never names the URL of the
+    /// request.
     #[error("{call}")]
     Transport {
         /// The call that did not travel, which the text names.
@@ -141,7 +142,7 @@ pub enum ClientError {
     /// The transport could not read the body that holds the call's value;
     /// the message of a refused status is dropped instead, and the refusal
     /// stands without it. The text is "reading the answer to {call}", and the
-    /// source says why.
+    /// source says why. The source never names the URL of the request.
     #[error("reading the answer to {call}")]
     Read {
         /// The call whose body did not arrive, which the text names.
@@ -158,6 +159,47 @@ pub enum ClientError {
         /// The allocator's refusal.
         source: TryReserveError,
     },
+    /// The answer carries a content coding, though every request asks for
+    /// none and the transport decodes none. The text is "the answer to
+    /// {call} is in a content coding".
+    #[error("the answer to {call} is in a content coding")]
+    Coded {
+        /// The call whose answer is coded, which the text names.
+        call: Call,
+    },
+}
+
+/// The text of an error, for a `Debug` field that shows no source's `Debug`.
+struct Text<'a>(&'a dyn fmt::Display);
+
+impl fmt::Debug for Text<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.0, f)
+    }
+}
+
+impl fmt::Debug for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Api(refusal) => f.debug_tuple("Api").field(&Text(refusal)).finish(),
+            Self::Transport { call, source } => f
+                .debug_struct("Transport")
+                .field("call", call)
+                .field("source", &Text(source))
+                .finish(),
+            Self::Read { call, source } => f
+                .debug_struct("Read")
+                .field("call", call)
+                .field("source", &Text(source))
+                .finish(),
+            Self::Reserve { call, source } => f
+                .debug_struct("Reserve")
+                .field("call", call)
+                .field("source", &Text(source))
+                .finish(),
+            Self::Coded { call } => f.debug_struct("Coded").field("call", call).finish(),
+        }
+    }
 }
 
 /// A client of the irisd API, which sends every request with the bearer it
@@ -322,8 +364,9 @@ impl Client {
 
     /// Sends `request` with the client's bearer, if it has one, and its JSON
     /// body as `application/json`, through the client whose read deadline
-    /// covers the request's. A failure to send names the call ("listing the
-    /// cameras").
+    /// covers the request's. Every request asks for no content coding, so
+    /// that the length an answer declares is the length of its body. A
+    /// failure to send names the call ("listing the cameras").
     async fn send(&self, request: &HttpRequest) -> Result<Response, ClientError> {
         let http = if request.read_idle() > READ_IDLE {
             &self.lookup_http
@@ -332,7 +375,9 @@ impl Client {
         };
         let method: Method = request.method().into();
         let url = request.url().clone();
-        let mut builder = self.authorized(http.request(method, url));
+        let mut builder = self
+            .authorized(http.request(method, url))
+            .header(header::ACCEPT_ENCODING, "identity");
         if let Some(body) = request.body() {
             builder = builder
                 .header(header::CONTENT_TYPE, "application/json")
@@ -343,7 +388,7 @@ impl Client {
             .await
             .map_err(|source| ClientError::Transport {
                 call: request.call(),
-                source,
+                source: source.without_url(),
             })
     }
 
@@ -352,9 +397,15 @@ impl Client {
     ///
     /// - nothing;
     /// - the daemon's message up to its limit, dropped when it fails to
-    ///   arrive;
+    ///   arrive or when the answer is coded;
     /// - the value up to the call's limit, which fails the call when it
     ///   fails to arrive.
+    ///
+    /// An answer is coded when a `Content-Encoding` field names a coding
+    /// other than `identity`, though every request asks for none and the
+    /// transport decodes none. A coded answer fails a call whose body holds
+    /// its value with [`ClientError::Coded`], before a byte of the body is
+    /// read; a coded refusal keeps its status without the daemon's message.
     ///
     /// Every call takes this path. A body of which nothing is read stays in
     /// the response, which is how an export streams its file after its
@@ -364,14 +415,24 @@ impl Client {
         let status = response.status().as_u16();
         let content_type = content_type(&response).map(str::to_owned);
         let final_url = response.url().clone();
+        let coded = coded(response.headers());
         let body = match request.body_to_read(status, content_type.as_deref()) {
             BodyRead::Nothing => None,
             BodyRead::Message { max_bytes } => {
-                read_body_limited(&mut response, bytes(max_bytes), request.call())
-                    .await
-                    .ok()
+                if coded {
+                    None
+                } else {
+                    read_body_limited(&mut response, bytes(max_bytes), request.call())
+                        .await
+                        .ok()
+                }
             }
             BodyRead::Value { max_bytes } => {
+                if coded {
+                    return Err(ClientError::Coded {
+                        call: request.call(),
+                    });
+                }
                 match read_body_limited(&mut response, bytes(max_bytes), request.call()).await {
                     Ok(body) => Some(body),
                     Err(BodyError::Oversized) => None,
@@ -384,6 +445,7 @@ impl Client {
             content_type,
             final_url,
             body,
+            coded,
             response,
         })
     }
@@ -400,9 +462,10 @@ impl Client {
     /// # Errors
     ///
     /// A [`ClientError`]: [`ClientError::Transport`] when the request or its
-    /// answer's head did not travel, [`ClientError::Read`] or
+    /// answer's head did not travel, and [`ClientError::Read`] or
     /// [`ClientError::Reserve`] when the answer's body could not be read or
-    /// held, and [`ClientError::Api`] with the refusal of
+    /// held. [`ClientError::Coded`] names an answer that carries a content
+    /// coding, and [`ClientError::Api`] holds the refusal of
     /// [`answer::cameras`].
     pub async fn cameras(&self) -> Result<Vec<Camera>, ClientError> {
         let received = self.fetch(&self.origin.cameras()).await?;
@@ -428,8 +491,9 @@ impl Client {
     ///   problem;
     /// - [`ClientError::Api`] when [`answer::add_camera`] refuses the answer,
     ///   as it refuses the daemon's conflict;
-    /// - [`ClientError::Transport`], [`ClientError::Read`], or
-    ///   [`ClientError::Reserve`] as for [`Client::cameras`].
+    /// - [`ClientError::Transport`], [`ClientError::Coded`],
+    ///   [`ClientError::Read`], or [`ClientError::Reserve`] as for
+    ///   [`Client::cameras`].
     pub async fn add_camera(&self, camera: &NewCamera) -> Result<Camera, ClientError> {
         let received = self.fetch(&self.origin.add_camera(camera)?).await?;
         answer::add_camera(&self.origin, &received.answer(), &camera.id).map_err(ClientError::Api)
@@ -470,8 +534,8 @@ impl Client {
     ///
     /// A [`ClientError`]: [`ClientError::Api`] with the refusal of
     /// [`answer::segments`], and [`ClientError::Transport`],
-    /// [`ClientError::Read`], or [`ClientError::Reserve`] as for
-    /// [`Client::cameras`].
+    /// [`ClientError::Coded`], [`ClientError::Read`], or
+    /// [`ClientError::Reserve`] as for [`Client::cameras`].
     pub async fn segments(
         &self,
         camera: &CameraId,
@@ -484,9 +548,11 @@ impl Client {
         answer::segments(&self.origin, &received.answer(), window).map_err(ClientError::Api)
     }
 
-    /// Lists one camera's events in `window`, oldest first as the API orders
-    /// them, at most `limit` (1 to 10,000). The example of [`Client`] makes a
-    /// call.
+    /// Lists every event of one camera's window, oldest first as the API orders
+    /// them, read in pages of [`EVENT_PAGE`](iris_client::api::EVENT_PAGE) until
+    /// a page comes back empty, to at most
+    /// [`MAX_WINDOW_EVENTS`](iris_client::api::MAX_WINDOW_EVENTS) events. The
+    /// example of [`Client`] makes a call.
     ///
     /// # Panics
     ///
@@ -495,20 +561,25 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// A [`ClientError`]: [`ClientError::Api`] with a page limit the builder
-    /// refuses or the refusal of [`answer::events`], and
-    /// [`ClientError::Transport`], [`ClientError::Read`], or
-    /// [`ClientError::Reserve`] as for [`Client::cameras`].
+    /// A [`ClientError`]: [`ClientError::Api`] with the refusal of
+    /// [`answer::events`], [`ClientError::Api`] with [`ApiError::Invalid`] for
+    /// a page that repeats an id of an earlier page, and
+    /// [`ClientError::Transport`], [`ClientError::Coded`],
+    /// [`ClientError::Read`], or [`ClientError::Reserve`] as for
+    /// [`Client::cameras`].
     pub async fn events(
         &self,
         camera: &CameraId,
         window: Window,
-        limit: usize,
     ) -> Result<Vec<EventRecord>, ClientError> {
-        let received = self
-            .fetch(&self.origin.events(camera, window, limit)?)
-            .await?;
-        answer::events(&self.origin, &received.answer(), window, limit).map_err(ClientError::Api)
+        let mut pages = EventPages::new(camera.clone(), window);
+        while let Some(request) = pages.request(&self.origin) {
+            let received = self.fetch(&request).await?;
+            pages
+                .answer(&self.origin, &received.answer())
+                .map_err(ClientError::Api)?;
+        }
+        Ok(pages.into_events())
     }
 
     /// Keeps the footage around event `id` from retention until a time
@@ -525,8 +596,8 @@ impl Client {
     ///
     /// A [`ClientError`]: [`ClientError::Api`] with the refusal of
     /// [`answer::retain_event`], and [`ClientError::Transport`],
-    /// [`ClientError::Read`], or [`ClientError::Reserve`] as for
-    /// [`Client::cameras`].
+    /// [`ClientError::Coded`], [`ClientError::Read`], or
+    /// [`ClientError::Reserve`] as for [`Client::cameras`].
     pub async fn retain_event(
         &self,
         id: EventId,
@@ -549,8 +620,9 @@ impl Client {
     ///
     /// A [`ClientError`]: [`ClientError::Api`] with the refusal of
     /// [`answer::keyframe`], such as another media type, and
-    /// [`ClientError::Transport`], [`ClientError::Read`], or
-    /// [`ClientError::Reserve`] as for [`Client::cameras`].
+    /// [`ClientError::Transport`], [`ClientError::Coded`],
+    /// [`ClientError::Read`], or [`ClientError::Reserve`] as for
+    /// [`Client::cameras`].
     pub async fn keyframe(
         &self,
         camera: &CameraId,
@@ -582,8 +654,8 @@ impl Client {
     ///
     /// A [`ClientError`]: [`ClientError::Api`] with the refusal of
     /// [`answer::vod_playlist`], and [`ClientError::Transport`],
-    /// [`ClientError::Read`], or [`ClientError::Reserve`] as for
-    /// [`Client::cameras`].
+    /// [`ClientError::Coded`], [`ClientError::Read`], or
+    /// [`ClientError::Reserve`] as for [`Client::cameras`].
     pub async fn vod_playlist(
         &self,
         camera: &CameraId,
@@ -609,8 +681,9 @@ impl Client {
     /// A [`ClientError`]: [`ClientError::Api`] with a wait the builder
     /// refuses, outside [`DISCOVERY_WAIT_MS`](iris_client::api::DISCOVERY_WAIT_MS),
     /// or the refusal of [`answer::discover`], and
-    /// [`ClientError::Transport`], [`ClientError::Read`], or
-    /// [`ClientError::Reserve`] as for [`Client::cameras`].
+    /// [`ClientError::Transport`], [`ClientError::Coded`],
+    /// [`ClientError::Read`], or [`ClientError::Reserve`] as for
+    /// [`Client::cameras`].
     pub async fn discover(&self, wait: Duration) -> Result<Vec<DiscoveredDevice>, ClientError> {
         let received = self.fetch(&self.origin.discover(wait)?).await?;
         answer::discover(&self.origin, &received.answer()).map_err(ClientError::Api)
@@ -632,8 +705,9 @@ impl Client {
     ///
     /// - [`ClientError::Api`] with the refusal of [`answer::stream_urls`],
     ///   such as the daemon's report that the camera could not be queried;
-    /// - [`ClientError::Transport`], [`ClientError::Read`], or
-    ///   [`ClientError::Reserve`] as for [`Client::cameras`].
+    /// - [`ClientError::Transport`], [`ClientError::Coded`],
+    ///   [`ClientError::Read`], or [`ClientError::Reserve`] as for
+    ///   [`Client::cameras`].
     pub async fn stream_urls(
         &self,
         request: &StreamUrlsRequest,
@@ -654,6 +728,10 @@ pub(super) struct Received {
     /// longer than the limit it gave, and when a refusal's message could not
     /// be read.
     body: Option<Vec<u8>>,
+    /// Whether a `Content-Encoding` field of the head names a coding other
+    /// than `identity`. The transport decodes no coding: a coded value fails
+    /// its call, and an export fails before its temporary is created.
+    pub(super) coded: bool,
     /// The response, whose body is unread when `body_to_read` asked for none
     /// of it: an export streams it to its file once the check passes.
     pub(super) response: Response,
@@ -709,11 +787,12 @@ async fn read_body_limited(
         .unwrap_or(0);
     let mut body = Vec::new();
     body.try_reserve_exact(capacity).map_err(reserving)?;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|source| BodyError::Failed(ClientError::Read { call, source }))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|source| {
+        BodyError::Failed(ClientError::Read {
+            call,
+            source: source.without_url(),
+        })
+    })? {
         if chunk.len() > maximum.saturating_sub(body.len()) {
             return Err(BodyError::Oversized);
         }
@@ -732,9 +811,23 @@ fn content_type(response: &Response) -> Option<&str> {
         .and_then(|value| value.to_str().ok())
 }
 
+/// Whether `headers` name a content coding: true when any
+/// `Content-Encoding` field's value, trimmed and in ASCII lower case, is
+/// not `identity`. A value that is not visible ASCII counts as a coding.
+fn coded(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .any(|value| {
+            !value
+                .to_str()
+                .is_ok_and(|coding| coding.trim().eq_ignore_ascii_case("identity"))
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use std::error::Error as _;
+    use std::error::Error;
     use std::io;
     use std::net::{SocketAddr, TcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -762,6 +855,7 @@ mod tests {
         method: String,
         path: String,
         token: Option<String>,
+        accept_encoding: Option<String>,
         body: String,
     }
 
@@ -772,10 +866,15 @@ mod tests {
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
+        let accept_encoding = headers
+            .get(header::ACCEPT_ENCODING)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         seen.lock().unwrap().push(SeenRequest {
             method: method.to_owned(),
             path,
             token,
+            accept_encoding,
             body,
         });
     }
@@ -1431,6 +1530,243 @@ mod tests {
         server.abort();
     }
 
+    /// An answer that carries `content-encoding: gzip` though the request asks
+    /// for no content coding fails the camera list's call as a coded answer,
+    /// with no part of the body read.
+    #[tokio::test]
+    async fn an_answer_in_a_coding_not_asked_for_fails_the_call() {
+        let route = || async {
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "application/json"),
+                    (header::CONTENT_ENCODING, "gzip"),
+                ],
+                Bytes::from_static(&fixture::GZIPPED_CAMERAS),
+            )
+        };
+        let (base, server) =
+            fixture::serve(Router::new().route("/api/cameras", routing::get(route))).await;
+        let error = fixture::client(base).cameras().await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ClientError::Coded {
+                    call: Call::Cameras
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the answer to listing the cameras is in a content coding"
+        );
+        server.abort();
+    }
+
+    /// A keyframe answered with `content-encoding: gzip` though the request
+    /// asks for no content coding fails the call as a coded answer.
+    #[tokio::test]
+    async fn a_keyframe_in_a_coding_not_asked_for_fails_the_call() {
+        let route = || async {
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "video/mp4"),
+                    (header::CONTENT_ENCODING, "gzip"),
+                ],
+                Bytes::from_static(&fixture::GZIPPED_CAMERAS),
+            )
+        };
+        let (base, server) = fixture::serve(
+            Router::new().route("/api/streams/{camera}/{kind}/keyframe", routing::get(route)),
+        )
+        .await;
+        let error = fixture::client(base)
+            .keyframe(&fixture::camera("cam1"), StreamKind::Main, fixture::time(0))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ClientError::Coded {
+                    call: Call::Keyframe
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the answer to requesting a keyframe is in a content coding"
+        );
+        server.abort();
+    }
+
+    /// A playlist answered with `content-encoding: gzip` though the request
+    /// asks for no content coding fails the call as a coded answer, not
+    /// because the coded bytes are not UTF-8.
+    #[tokio::test]
+    async fn a_playlist_in_a_coding_not_asked_for_fails_the_call() {
+        let route = || async {
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
+                    (header::CONTENT_ENCODING, "gzip"),
+                ],
+                Bytes::from_static(&fixture::GZIPPED_CAMERAS),
+            )
+        };
+        let (base, server) = fixture::serve(Router::new().route(
+            "/api/streams/{camera}/{kind}/hls/vod.m3u8",
+            routing::get(route),
+        ))
+        .await;
+        let error = fixture::client(base)
+            .vod_playlist(
+                &fixture::camera("cam1"),
+                StreamKind::Main,
+                fixture::window(0, 60_000_000),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ClientError::Coded {
+                    call: Call::VodPlaylist
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the answer to fetching the VOD playlist is in a content coding"
+        );
+        server.abort();
+    }
+
+    /// A refusal answered with `content-encoding: gzip` keeps its status and
+    /// drops the daemon's plain JSON message, which the rule would read
+    /// without the coding.
+    #[tokio::test]
+    async fn a_refusal_in_a_coding_not_asked_for_keeps_its_status_without_its_message() {
+        let route = || async {
+            (
+                StatusCode::FORBIDDEN,
+                [
+                    (header::CONTENT_TYPE, "application/json"),
+                    (header::CONTENT_ENCODING, "gzip"),
+                ],
+                r#"{"error":"upstream: the camera could not be queried: ONVIF call failed"}"#,
+            )
+        };
+        let (base, server) =
+            fixture::serve(Router::new().route("/api/cameras", routing::get(route))).await;
+        let error = fixture::client(base).cameras().await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ClientError::Api(ApiError::Refused {
+                    call: Call::Cameras,
+                    status: 403,
+                    detail: None,
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "listing the cameras failed with 403 Forbidden"
+        );
+        server.abort();
+    }
+
+    /// A camera list answered with `content-encoding: Identity`, in capital
+    /// letters, is held as the identity coding and gives the camera.
+    #[tokio::test]
+    async fn an_answer_that_names_the_identity_coding_is_held() {
+        let route = || async {
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "application/json"),
+                    (header::CONTENT_ENCODING, "Identity"),
+                ],
+                r#"[{"id":"cam1","name":"Front","provisioned":false}]"#,
+            )
+        };
+        let (base, server) =
+            fixture::serve(Router::new().route("/api/cameras", routing::get(route))).await;
+        let cameras = fixture::client(base).cameras().await.unwrap();
+        assert_eq!(cameras.len(), 1);
+        assert_eq!(cameras[0].id.as_str(), "cam1");
+        server.abort();
+    }
+
+    /// A `Content-Encoding` field whose value is `gzip` marks the answer
+    /// coded.
+    #[test]
+    fn the_gzip_coding_is_coded() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        assert!(coded(&headers));
+    }
+
+    /// A `Content-Encoding` field whose value is `identity`, trimmed, marks
+    /// the answer uncoded.
+    #[test]
+    fn the_identity_coding_is_not_coded() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+        assert!(!coded(&headers));
+    }
+
+    /// A header map with no `Content-Encoding` field marks the answer
+    /// uncoded.
+    #[test]
+    fn an_answer_without_a_content_encoding_field_is_not_coded() {
+        assert!(!coded(&HeaderMap::new()));
+    }
+
+    /// A `Content-Encoding` field whose value is empty marks the answer
+    /// coded, since an empty value is not `identity`.
+    #[test]
+    fn an_empty_coding_is_coded() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(""));
+        assert!(coded(&headers));
+    }
+
+    /// Two `Content-Encoding` fields, `identity` then `gzip`, mark the answer
+    /// coded, since every field is read.
+    #[test]
+    fn identity_then_gzip_is_coded() {
+        let mut headers = HeaderMap::new();
+        headers.append(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+        headers.append(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        assert!(coded(&headers));
+    }
+
+    /// A `Content-Encoding` field whose value is not visible ASCII marks the
+    /// answer coded.
+    #[test]
+    fn a_coding_outside_visible_ascii_is_coded() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_bytes(&[0xff]).unwrap(),
+        );
+        assert!(coded(&headers));
+    }
+
     /// A server whose retain route records each request in `seen` and
     /// answers with event 7, marked until the time the request names.
     async fn retain_server(seen: &Seen) -> (ApiOrigin, JoinHandle<()>) {
@@ -1548,6 +1884,57 @@ mod tests {
         server.abort();
     }
 
+    /// Every request asks for no content coding, so the length an answer
+    /// declares is the length of its body: the camera list, which carries no
+    /// body, and the add of a camera, which carries one.
+    #[tokio::test]
+    async fn every_request_asks_for_no_content_coding() {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new().fallback({
+            let seen = Arc::clone(&seen);
+            move |method: Method, uri: Uri, headers: HeaderMap| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    let path = uri.path().to_owned();
+                    record(&seen, method.as_str(), path, &headers, String::new());
+                    StatusCode::OK
+                }
+            }
+        });
+        let (base, server) = fixture::serve(app).await;
+        let client = fixture::client(base);
+        let _ = client.cameras().await;
+        let _ = client.add_camera(&new_camera("cam8")).await;
+        let sent: Vec<(String, String, Option<String>)> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| {
+                (
+                    request.method.clone(),
+                    request.path.clone(),
+                    request.accept_encoding.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (
+                    "GET".to_owned(),
+                    "/api/cameras".to_owned(),
+                    Some("identity".to_owned())
+                ),
+                (
+                    "POST".to_owned(),
+                    "/api/cameras".to_owned(),
+                    Some("identity".to_owned())
+                ),
+            ]
+        );
+        server.abort();
+    }
+
     /// A request with a body says the body is JSON: the request that adds a
     /// camera carries `application/json` in `Content-Type`.
     #[tokio::test]
@@ -1602,7 +1989,7 @@ mod tests {
         let _ = client.add_camera(&new_camera("cam8")).await;
         let _ = client.remove_camera(&fixture::camera("cam8")).await;
         let _ = client.segments(&camera, StreamKind::Main, window).await;
-        let _ = client.events(&camera, window, 50).await;
+        let _ = client.events(&camera, window).await;
         let _ = client
             .retain_event(fixture::event_id(7), Retention::Release)
             .await;
@@ -1740,6 +2127,76 @@ mod tests {
         (fixture::client(base), asked, server)
     }
 
+    /// The event `id` at `micros` microseconds after the epoch, of the kind
+    /// `motion`.
+    fn event(id: i64, micros: i64) -> EventRecord {
+        EventRecord {
+            id: fixture::event_id(id),
+            kind: EventKind::Named("motion".to_owned()),
+            nvr_time: fixture::time(micros),
+            retain_until: None,
+        }
+    }
+
+    /// A route that answers `/api/events` from the pages `pages` of `(id, time)`
+    /// pairs. A request without a cursor gets the first page, and a cursor gets
+    /// the page after the one whose last pair it is; no event follows the last
+    /// page. It keeps in `asked` the targets it was asked for.
+    fn paging(
+        asked: &Arc<Mutex<Vec<String>>>,
+        pages: &'static [&'static [(i64, i64)]],
+    ) -> MethodRouter {
+        let asked = Arc::clone(asked);
+        routing::get(move |uri: Uri| {
+            let asked = Arc::clone(&asked);
+            async move {
+                asked.lock().unwrap().push(uri.to_string());
+                let cursor = uri.query().and_then(|query| {
+                    let mut after_us = None;
+                    let mut after_id = None;
+                    for pair in query.split('&') {
+                        if let Some(value) = pair.strip_prefix("after_us=") {
+                            after_us = Some(value.parse::<i64>().unwrap());
+                        } else if let Some(value) = pair.strip_prefix("after_id=") {
+                            after_id = Some(value.parse::<i64>().unwrap());
+                        }
+                    }
+                    match (after_us, after_id) {
+                        (Some(us), Some(id)) => Some((us, id)),
+                        _ => None,
+                    }
+                });
+                let page: &[(i64, i64)] = match cursor {
+                    None => pages.first().copied().unwrap_or(&[]),
+                    Some((us, id)) => pages
+                        .iter()
+                        .position(|page| page.last() == Some(&(id, us)))
+                        .and_then(|index| pages.get(index + 1).copied())
+                        .unwrap_or(&[]),
+                };
+                let body = serde_json::to_string(
+                    &page
+                        .iter()
+                        .map(|&(id, micros)| event(id, micros))
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap();
+                (StatusCode::OK, JSON, body)
+            }
+        })
+    }
+
+    /// A server that answers `/api/events` from the pages `pages`, with a
+    /// client of it and the targets it was asked for.
+    async fn paging_server(
+        pages: &'static [&'static [(i64, i64)]],
+    ) -> (Client, Arc<Mutex<Vec<String>>>, JoinHandle<()>) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (base, server) =
+            fixture::serve(Router::new().route("/api/events", paging(&asked, pages))).await;
+        (fixture::client(base), asked, server)
+    }
+
     #[tokio::test]
     async fn segments_are_the_rows_the_daemon_lists() {
         let (client, _asked, server) = listing_server().await;
@@ -1782,34 +2239,94 @@ mod tests {
 
     #[tokio::test]
     async fn events_are_the_rows_the_daemon_lists() {
-        let (client, _asked, server) = listing_server().await;
+        let (client, _asked, server) = paging_server(&[&[(7, 15)]]).await;
         let events = client
-            .events(&fixture::camera("cam1"), fixture::window(10, 30), 50)
+            .events(&fixture::camera("cam1"), fixture::window(10, 30))
+            .await
+            .unwrap();
+        assert_eq!(events, [event(7, 15)]);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_event_list_asks_for_each_page_after_the_last() {
+        let (client, asked, server) = paging_server(&[&[(7, 15)]]).await;
+        client
+            .events(&fixture::camera("cam1"), fixture::window(10, 30))
             .await
             .unwrap();
         assert_eq!(
-            events,
-            [EventRecord {
-                id: fixture::event_id(7),
-                kind: EventKind::Named("motion".to_owned()),
-                nvr_time: fixture::time(15),
-                retain_until: None
-            }]
+            *asked.lock().unwrap(),
+            [
+                "/api/events?camera=cam1&from=10&to=30&limit=2000",
+                "/api/events?camera=cam1&from=10&to=30&limit=2000&after_us=15&after_id=7",
+            ]
         );
         server.abort();
     }
 
     #[tokio::test]
-    async fn an_event_list_asks_for_a_page_of_its_window() {
-        let (client, asked, server) = listing_server().await;
-        client
-            .events(&fixture::camera("cam1"), fixture::window(10, 30), 50)
+    async fn an_event_list_joins_its_pages() {
+        let (client, asked, server) = paging_server(&[&[(7, 15)], &[(8, 16)]]).await;
+        let events = client
+            .events(&fixture::camera("cam1"), fixture::window(10, 30))
             .await
             .unwrap();
         assert_eq!(
-            *asked.lock().unwrap(),
-            ["/api/events?camera=cam1&from=10&to=30&limit=50"]
+            events
+                .iter()
+                .map(|event| event.id.get())
+                .collect::<Vec<_>>(),
+            [7, 8]
         );
+        assert_eq!(asked.lock().unwrap().len(), 3);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_refused_page_refuses_the_event_list() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let route = {
+            let calls = Arc::clone(&calls);
+            routing::get(move || {
+                let calls = Arc::clone(&calls);
+                async move {
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            StatusCode::OK,
+                            JSON,
+                            r#"[{"id":7,"kind":"motion","nvr_time":15,"retain_until_us":null}]"#,
+                        )
+                    } else {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            JSON,
+                            r#"{"error":"failed"}"#,
+                        )
+                    }
+                }
+            })
+        };
+        let (base, server) = fixture::serve(Router::new().route("/api/events", route)).await;
+        let refused = fixture::client(base)
+            .events(&fixture::camera("cam1"), fixture::window(10, 30))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "listing the events failed with 500 Internal Server Error: failed"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_page_that_repeats_refuses_the_event_list() {
+        let (client, _asked, server) = listing_server().await;
+        let refused = client
+            .events(&fixture::camera("cam1"), fixture::window(10, 30))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.to_string(), "events are out of order in response");
         server.abort();
     }
 
@@ -2244,6 +2761,145 @@ mod tests {
         });
         let origin = ApiOrigin::parse(&format!("http://{address}"), PlainHttp::LoopbackOnly);
         (origin.unwrap(), server)
+    }
+
+    /// Every text of the chain of `error`: the `Display` and the `Debug` of
+    /// the error, and the `Display` of each source, joined, so that a test
+    /// reads all of what a failure says. A source's `Debug` is left out, since
+    /// the `Debug` of a connect error names the socket address.
+    fn chain_text(error: &dyn Error) -> String {
+        let mut texts = vec![format!("{error} {error:?}")];
+        let mut source = error.source();
+        while let Some(cause) = source {
+            texts.push(cause.to_string());
+            source = cause.source();
+        }
+        texts.join(" ")
+    }
+
+    /// A client of an origin whose port nothing listens on: the listener is
+    /// dropped, and the port stays free.
+    async fn vacant_origin() -> (ApiOrigin, u16) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let origin = ApiOrigin::parse(&format!("http://{address}"), PlainHttp::LoopbackOnly);
+        (origin.unwrap(), address.port())
+    }
+
+    /// A request that does not travel names no URL: neither the address nor
+    /// the port of the origin, nor the path it asked for, appears anywhere in
+    /// the failure's chain.
+    #[tokio::test]
+    async fn a_request_that_does_not_travel_names_no_url() {
+        let (origin, port) = vacant_origin().await;
+        let error = fixture::client(origin).cameras().await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ClientError::Transport {
+                    call: Call::Cameras,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        let text = chain_text(&error);
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        assert!(!text.contains(&port.to_string()), "{text}");
+        assert!(!text.contains("/api/cameras"), "{text}");
+    }
+
+    /// An answer that ends early names no URL, as a request that does not
+    /// travel does.
+    #[tokio::test]
+    async fn an_answer_that_ends_early_names_no_url() {
+        let (client, server) = cut_short_list_client().await;
+        let port = client.origin().url().port().unwrap().to_string();
+        let error = client.cameras().await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ClientError::Read {
+                    call: Call::Cameras,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        let text = chain_text(&error);
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        assert!(!text.contains(&port), "{text}");
+        assert!(!text.contains("/api/cameras"), "{text}");
+        server.abort();
+    }
+
+    /// The `Debug` of a refusal shows the variant and its text, which a
+    /// reader of a log needs.
+    #[tokio::test]
+    async fn the_debug_of_a_refusal_is_its_variant_with_its_text() {
+        let error = added_camera_refusal(|| conflict(MAX_ERROR_BODY_BYTES)).await;
+        assert!(matches!(error, ClientError::Api(_)), "{error:?}");
+        assert_eq!(format!("{error:?}"), format!("Api({error})"));
+    }
+
+    /// The `Debug` of a transport failure shows its call and the source.
+    #[tokio::test]
+    async fn the_debug_of_a_transport_failure_shows_its_call_with_its_source() {
+        let (origin, _port) = vacant_origin().await;
+        let error = fixture::client(origin).cameras().await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ClientError::Transport {
+                    call: Call::Cameras,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        let debug = format!("{error:?}");
+        assert!(debug.starts_with("Transport { call: "), "{debug}");
+        assert!(debug.contains(&format!("{:?}", Call::Cameras)), "{debug}");
+        assert!(debug.contains("source: error sending request"), "{debug}");
+    }
+
+    /// The `Debug` of a body that ends early shows its call and its source's
+    /// text.
+    #[tokio::test]
+    async fn the_debug_of_a_body_that_ends_early_shows_its_call_with_its_source() {
+        let (client, server) = cut_short_list_client().await;
+        let error = client.cameras().await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ClientError::Read {
+                    call: Call::Cameras,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        let source = error.source().expect("the body error is the source");
+        let shown = source.to_string();
+        assert!(!shown.is_empty(), "{shown}");
+        let debug = format!("{error:?}");
+        assert!(debug.starts_with("Read { call: "), "{debug}");
+        assert!(debug.contains(&format!("source: {shown}")), "{debug}");
+        server.abort();
+    }
+
+    /// The `Debug` of a refused reservation shows its call and its source.
+    #[test]
+    fn the_debug_of_a_refused_reservation_shows_its_call_with_its_source() {
+        let call = Call::VodPlaylist;
+        let source = Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err();
+        let shown = source.to_string();
+        let error = ClientError::Reserve { call, source };
+        assert_eq!(
+            format!("{error:?}"),
+            format!("Reserve {{ call: {call:?}, source: {shown} }}")
+        );
     }
 
     /// A failure of the transport names the call. The connection closes

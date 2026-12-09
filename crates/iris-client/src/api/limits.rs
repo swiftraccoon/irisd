@@ -71,6 +71,12 @@ pub const MAX_SEGMENTS: usize = 4_096;
 /// Most events the daemon answers in one page (`MAX_LIMIT`,
 /// `crates/iris-api/src/events.rs`).
 pub const MAX_EVENTS: usize = 10_000;
+/// The events a viewer asks for in one page. §3.20 of
+/// `docs/research/15-apple-clients.md` read a day in pages of 2000: fifteen
+/// pages held events, and one was empty.
+pub const EVENT_PAGE: usize = 2_000;
+/// The most events of one window that a viewer reads: 100,000.
+pub const MAX_WINDOW_EVENTS: usize = 100_000;
 /// Longest time range the daemon takes, in microseconds (`MAX_RANGE_US`,
 /// `crates/iris-api/src/query/range.rs`).
 pub const MAX_RANGE_US: i128 = 7 * 86_400 * 1_000_000;

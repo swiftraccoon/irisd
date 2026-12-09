@@ -3,6 +3,8 @@
 use std::error::Error;
 
 use iris_client::api::ApiError;
+use iris_client::export_file::ExportFault;
+use iris_client::forms::FormProblem;
 use iris_client::origin::OriginError;
 use iris_core::id::InvalidCameraId;
 use thiserror::Error as Refusal;
@@ -43,6 +45,36 @@ pub enum ClientError {
         /// The text of the refusal, with the text of each source below it.
         message: String,
     },
+    /// A file the viewer downloaded is not what the daemon built: an
+    /// [`ExportFault`] of `iris-client`, or the failure to read the file.
+    #[error("{message}")]
+    File {
+        /// The text of the fault.
+        message: String,
+    },
+    /// A form is not filled as the daemon takes it: a [`FormProblem`] of
+    /// `iris-client`, which names what a person mends.
+    #[error("{message}")]
+    Form {
+        /// The text of the problem.
+        message: String,
+    },
+}
+
+impl From<FormProblem> for ClientError {
+    fn from(problem: FormProblem) -> Self {
+        Self::Form {
+            message: chain(&problem),
+        }
+    }
+}
+
+impl From<ExportFault> for ClientError {
+    fn from(fault: ExportFault) -> Self {
+        Self::File {
+            message: chain(&fault),
+        }
+    }
 }
 
 impl From<ApiError> for ClientError {

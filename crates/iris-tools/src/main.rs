@@ -11,6 +11,8 @@
 //!   against the mechanical rules of `STANDARDS.md` and `AGENTS.md`.
 //! - `doc` documents the workspace with warnings as errors, so that the
 //!   links between its crates resolve.
+//! - `viewer-check` checks the Linux viewer's transport against a running
+//!   daemon.
 //!
 //! No tool changes the recording service or a camera's configuration:
 //! `onvif-call` sends only `Get` operations and the PullPoint subscription
@@ -18,6 +20,7 @@
 
 mod apple;
 mod bench;
+mod daemon;
 mod doc;
 mod gh_commit;
 mod logs;
@@ -31,6 +34,7 @@ mod standards;
 mod stats;
 mod summary;
 mod time;
+mod viewer_check;
 
 use clap::{Parser, Subcommand};
 
@@ -63,6 +67,8 @@ enum Command {
     /// Document the workspace with warnings as errors, so that the links
     /// between its crates resolve.
     Doc,
+    /// Check the Linux viewer's transport against a running daemon.
+    ViewerCheck(viewer_check::Args),
     /// Run a build step of the Apple viewer.
     Apple(apple::Args),
 }
@@ -78,6 +84,7 @@ fn main() -> anyhow::Result<()> {
         Command::GhCommit(args) => gh_commit::run(&args),
         Command::Standards(args) => standards::run(&args),
         Command::Doc => doc::run(),
+        Command::ViewerCheck(args) => viewer_check::run(&args),
         Command::Apple(args) => apple::run(&args),
     }
 }

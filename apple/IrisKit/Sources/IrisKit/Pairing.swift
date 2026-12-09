@@ -14,12 +14,14 @@ private func nanoseconds(ofTicks ticks: Int64) -> Int64? {
 /// The picture and the sound of one camera on one clock: when each sample of the two feeds is
 /// shown. It hands each fragment to the sound clock of `iris-client`, and keeps the offsets
 /// that the clock puts in force (`docs/research/15-apple-clients.md` §4). The clock holds
-/// both feeds half a second, from the first fragment of the sound on.
+/// both feeds half a second. In a pairing made with `Pairing()` the hold runs from the first
+/// fragment of the sound on; in one made with `Pairing(holdsPicture: true)` it runs from the
+/// first fragment of either feed.
 ///
 /// A sample plays at its media time, less the media time of the first fragment of its feed
 /// since the feed started, plus the offset of its feed. The time is a running time: the time
-/// of the clock that the arrivals are read from. Until the first fragment of the sound, the
-/// picture is shown on arrival, so a camera without sound is never held.
+/// of the clock that the arrivals are read from. A pairing that does not hold the picture
+/// shows the picture on arrival until the sound's first fragment.
 ///
 /// The feeds run apart, so the pairing is behind a lock.
 final class Pairing: Sendable {
@@ -51,8 +53,14 @@ final class Pairing: Sendable {
         }
     }
 
-    private let clock = SoundClock()
+    private let clock: SoundClock
     private let state = Mutex(State())
+
+    /// Makes a pairing. One that holds the picture places the picture from its first
+    /// fragment, with sound or without: the pairing of a view that shows one camera alone.
+    init(holdsPicture: Bool = false) {
+        clock = holdsPicture ? SoundClock.holdingPicture() : SoundClock()
+    }
 
     /// Starts `feed` over, as a session of it opens: its next fragment places it anew. The
     /// offsets of the other feed stay in force.
@@ -68,8 +76,8 @@ final class Pairing: Sendable {
     /// decode time, which the daemon writes as the media time of its fragment.
     ///
     /// A sample that the clock would refuse is not placed and leaves the pairing as it was.
-    /// That is one with a decode time below zero, or with a time whose nanoseconds pass the
-    /// range of the clock.
+    /// That is one with a decode time below zero, one with a decode time whose nanoseconds
+    /// pass the range of the clock, or one whose arrival time is past `Int64.max`.
     func place(_ sample: LiveSample, of feed: Medium, arrivedAt runningNs: UInt64) -> Showing {
         guard let media = nanoseconds(ofTicks: sample.decodeTime), Int64(exactly: runningNs) != nil
         else {

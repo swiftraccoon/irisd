@@ -57,6 +57,10 @@ public final class Connection {
     private let defaults: UserDefaults
     private let sockets: any LiveConnecting
     private let session: any AudioSession
+    /// What downloads the exports of the playbacks of the connection.
+    private let downloader: any Downloading
+    /// Where the export of a playback keeps its file. An export that starts empties it.
+    private let exports: URL
 
     /// The origin and its bearer, while the connection has them. They are kept as one value,
     /// so a sign-out forgets the bearer with the origin. The live tiles carry the bearer.
@@ -64,6 +68,10 @@ public final class Connection {
 
     /// The number of the last attempt. An attempt that another has followed sets no phase.
     private var attempt = 0
+
+    /// Where the scene of the app stands, as the connection was last told. A grid that is made
+    /// is told it.
+    private var scene = LiveGrid.Scene.active
 
     /// Makes a connection over a transport, a store of bearers, a probe, and the defaults that
     /// remember the origin. Its live tiles open their sessions over `URLSession`.
@@ -80,8 +88,13 @@ public final class Connection {
     /// their sound over the audio of `session`.
     init(
         fetcher: any Fetching, store: any BearerStore, probe: any LocalNetworkProbing,
-        defaults: UserDefaults, sockets: any LiveConnecting, session: any AudioSession
+        defaults: UserDefaults, sockets: any LiveConnecting, session: any AudioSession,
+        downloader: any Downloading = Downloader(),
+        exports: URL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("IrisExports", isDirectory: true)
     ) {
+        self.downloader = downloader
+        self.exports = exports
         self.fetcher = fetcher
         self.store = store
         self.probe = probe
@@ -127,12 +140,23 @@ public final class Connection {
     }
 
     /// Connects to the remembered origin with the bearer saved for it. It does nothing when no
-    /// origin is remembered or no bearer is saved for it.
+    /// origin is remembered, the remembered text is no origin, or no bearer is saved for it. A
+    /// refusal of the Keychain is shown, since the bearer could not be read.
     public func resume() async {
         guard let remembered = defaults.string(forKey: Self.originKey),
-            let origin = try? ApiOrigin.parse(text: remembered),
-            let bearer = try? store.bearer(for: origin)
+            let origin = try? ApiOrigin.parse(text: remembered)
         else {
+            return
+        }
+        let bearer: Bearer?
+        do {
+            bearer = try store.bearer(for: origin)
+        } catch {
+            attempt += 1
+            phase = .refused(Refusal(error, origin: origin.url()))
+            return
+        }
+        guard let bearer else {
             return
         }
         attempt += 1
@@ -153,6 +177,17 @@ public final class Connection {
     /// attempt waits behind it, and a second attempt would end that one.
     public func adopt(handoffIn directory: URL?) async {
         _ = await adopted(from: directory)
+    }
+
+    /// The scene of the app moved to `scene`. The grid is told, and so is each grid that is
+    /// made later. A camera list that arrives while the scene is in the background makes a
+    /// grid that runs nothing until the scene is active again. A scene that is inactive
+    /// changes nothing, as in the grid.
+    public func moved(to scene: LiveGrid.Scene) {
+        if scene != .inactive {
+            self.scene = scene
+        }
+        grid?.moved(to: scene)
     }
 
     /// Takes the handoff in `directory` and connects with it, as with an origin and a bearer
@@ -186,9 +221,15 @@ public final class Connection {
             return nil
         }
         let sink = LayerSink()
+        // A view of the main stream is a focused one, which may float.
+        let pictureInPicture =
+            kind == .main
+            ? PictureInPicture(floating: floating(over: sink.layer), session: session) : nil
         guard kind == .main, camera.hasAudio, let audio = feed(of: .audio) else {
-            let view = LiveView(feed: picture, taker: LivePicture(sink: sink))
-            return LiveTile(camera: camera, kind: kind, view: view, layer: sink.layer)
+            let view = LiveView(feed: picture, taker: pictureInput(of: kind, into: sink))
+            return LiveTile(
+                camera: camera, kind: kind, view: view, layer: sink.layer,
+                pictureInPicture: pictureInPicture)
         }
         // The sound plays under the synchronizer of the picture, and one pairing places both.
         let inputs = pairedInputs(picture: sink, sound: AudioSink(under: sink.synchronizer))
@@ -196,7 +237,8 @@ public final class Connection {
             camera: camera, kind: kind, view: LiveView(feed: picture, taker: inputs.picture),
             layer: sink.layer,
             sound: SoundSwitch(
-                view: LiveView(feed: audio, taker: inputs.sound), session: session))
+                view: LiveView(feed: audio, taker: inputs.sound), session: session),
+            pictureInPicture: pictureInPicture)
     }
 
     /// Closes the grid, and makes the grid of the camera list when the connection shows one.
@@ -210,6 +252,7 @@ public final class Connection {
             cameras: cameras, cap: LiveGrid.cap,
             make: { [weak self] camera, kind in self?.tile(for: camera, kind: kind) },
             recordings: { [weak self] camera in self?.playback(of: camera) })
+        grid?.moved(to: scene)
     }
 
     /// The playback of the recordings of `camera`, fetched at the origin of the connection
@@ -227,7 +270,72 @@ public final class Connection {
                 await loader.load(camera: camera, kind: kind, window: window)
             },
             player: AVRecordedPlayer(session: session),
+            export: Export(
+                camera: camera, origin: signedIn.origin, bearer: signedIn.bearer,
+                downloader: downloader, directory: exports),
+            thumbnails: Thumbnails(
+                camera: camera, origin: signedIn.origin, bearer: signedIn.bearer,
+                fetcher: fetcher, maker: KeyframeImages()),
+            keep: { event, until, recording in
+                await loader.keep(event, until: until, in: recording)
+            },
             now: { Int64(Date().timeIntervalSince1970 * 1_000_000) })
+    }
+
+    /// The search for cameras on the network of the daemon, at the origin of the connection
+    /// with its bearer. It gives nothing while no camera list is shown.
+    public func discovery() -> Discovery? {
+        guard case .cameras = phase, let signedIn else {
+            return nil
+        }
+        return Discovery(origin: signedIn.origin, bearer: signedIn.bearer, fetcher: fetcher)
+    }
+
+    /// The form that adds a camera to the daemon, at the origin of the connection with its
+    /// bearer, with `device` picked when a search found it. The connection lists its cameras
+    /// again once the form added one. It gives nothing while no camera list is shown.
+    public func addCamera(picking device: DiscoveredDevice? = nil) -> AddCamera? {
+        guard case .cameras = phase, let signedIn else {
+            return nil
+        }
+        return AddCamera(
+            origin: signedIn.origin, bearer: signedIn.bearer, fetcher: fetcher, device: device,
+            added: { [weak self] in await self?.relist() })
+    }
+
+    /// Asks the daemon to remove `camera`, which the API added, and lists the cameras again
+    /// once it is removed, unless another attempt or a sign-out followed the request. The grid
+    /// of that list holds no tile for the camera, and its feeds close with the grid before. It
+    /// gives the refusal of a removal that failed, which leaves the list as it is. It does
+    /// nothing while no camera list is shown.
+    public func remove(_ camera: Camera) async -> Refusal? {
+        guard case .cameras = phase, let signedIn else {
+            return nil
+        }
+        let mine = attempt
+        do {
+            let request = try signedIn.origin.removeCamera(camera: camera.id)
+            let received = try await fetcher.send(request, bearer: signedIn.bearer)
+            try signedIn.origin.checkRemoveCamera(head: received.head, body: received.body)
+        } catch {
+            return Refusal(error, origin: signedIn.origin.url())
+        }
+        guard mine == attempt else {
+            return nil
+        }
+        await relist()
+        return nil
+    }
+
+    /// Lists the cameras of the daemon again, with the origin and the bearer the connection
+    /// has. It counts an attempt, so a list it follows sets no phase. It does nothing once
+    /// the connection has none.
+    private func relist() async {
+        guard let signedIn else {
+            return
+        }
+        attempt += 1
+        await list(signedIn.origin, with: signedIn.bearer)
     }
 
     /// Forgets the bearer of the origin and returns to signed out. A refusal of the Keychain is

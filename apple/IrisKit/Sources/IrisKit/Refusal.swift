@@ -31,6 +31,12 @@ public enum Refusal: Error, Equatable, Sendable {
     case refused(String)
     /// The answer of the daemon broke a rule of `iris-client`; the value is its text.
     case answer(String)
+    /// A file that was downloaded is not what the daemon built; the value is the text of
+    /// `iris-client`.
+    case file(String)
+    /// A form is not filled as the daemon takes it; the value is the text of `iris-client`,
+    /// which names the field.
+    case form(String)
 
     /// The refusal that `error` is, for a call to the origin whose URL is `origin`. A request
     /// that failed as not connected is `offline` here: the caller probes the local network
@@ -58,6 +64,10 @@ public enum Refusal: Error, Equatable, Sendable {
             .refused(message)
         case .Answer(let message):
             .answer(message)
+        case .File(let message):
+            .file(message)
+        case .Form(let message):
+            .form(message)
         }
     }
 
@@ -84,7 +94,8 @@ public enum Refusal: Error, Equatable, Sendable {
     public var message: String {
         switch self {
         case .origin(let message), .failed(let message), .bearerRefused(let message),
-            .refused(let message), .answer(let message):
+            .refused(let message), .answer(let message), .file(let message),
+            .form(let message):
             message
         case .bearerEmpty:
             "The bearer token is empty or holds a character a token cannot."
@@ -137,6 +148,10 @@ public enum Refusal: Error, Equatable, Sendable {
         case .answer:
             "The daemon's answer broke the API's rules: check that Iris and irisd come from one "
                 + "release."
+        case .file:
+            "The download did not arrive whole: start it again."
+        case .form:
+            "Mend the field the message names."
         }
     }
 }

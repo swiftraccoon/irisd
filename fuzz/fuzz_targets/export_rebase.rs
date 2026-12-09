@@ -1,8 +1,9 @@
 //! Fuzzes the export rewrites: parsing a fragment held in memory, rebasing it
 //! in place, moving it to another track, trimming its end and its start, and,
 //! with arbitrary bytes taken as an init segment, splicing edit lists into it
-//! and reading its sample entry back. All of them read files the daemon
-//! wrote, but a corrupt file must yield an error, never a panic.
+//! and reading its sample entry and the edit of its first track back. Most
+//! of them read files the daemon wrote, and the edit is read from a file a
+//! viewer downloaded. A corrupt file must yield an error, never a panic.
 //!
 //! No mutation of a stored fragment keeps its checksum, so the target also
 //! encodes a fragment from the input and cuts and moves that one: the paths
@@ -12,8 +13,8 @@
 use bytes::Bytes;
 use iris_core::time::{MediaTicks, WallUs};
 use iris_mp4::export::{
-    ExportError, TrackEdit, TrimmedStart, rebase_fragment, retrack_fragment, trim_fragment_end,
-    trim_fragment_start, with_edit_list, with_edit_lists,
+    ExportError, TrackEdit, TrimmedStart, first_edit, rebase_fragment, retrack_fragment,
+    trim_fragment_end, trim_fragment_start, with_edit_list, with_edit_lists,
 };
 use iris_mp4::fragment::{FragmentHeader, Sample, encode_fragment};
 use iris_mp4::init::{audio_channel_count, sample_entry_bytes};
@@ -99,8 +100,13 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(info.track_id, 2);
         assert_eq!(moved.len(), data.len());
     }
+    if let Some(edit) = first_edit(data) {
+        // The media time of an edit that reads is a time.
+        assert!(i64::try_from(edit.media_time).is_ok());
+    }
     if let Ok(init) = with_edit_list(data, 45_000, 5_500) {
         assert_eq!(init.len(), data.len() + EDIT_LIST_BYTES);
+        let _ = first_edit(&init);
     }
     let edit = |media_time| TrackEdit {
         media_time,

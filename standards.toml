@@ -668,12 +668,6 @@ reason = "written before the rule; brought to it when the file next changes"
 
 [[waiver]]
 rule = "comment-width"
-path = "crates/iris-gui/src/main.rs"
-count = 2
-reason = "written before the rule; brought to it when the file next changes"
-
-[[waiver]]
-rule = "comment-width"
 path = "crates/iris-gui/src/playback.rs"
 count = 2
 reason = "written before the rule; brought to it when the file next changes"
@@ -1184,12 +1178,6 @@ reason = "written before the rule; brought to it when the file next changes"
 
 [[waiver]]
 rule = "full-path-type"
-path = "crates/iris-gui/src/main.rs"
-count = 9
-reason = "written before the rule; brought to it when the file next changes"
-
-[[waiver]]
-rule = "full-path-type"
 path = "crates/iris-gui/src/playback.rs"
 count = 35
 reason = "written before the rule; brought to it when the file next changes"
@@ -1252,12 +1240,6 @@ reason = "written before the rule; brought to it when the file next changes"
 rule = "full-path-type"
 path = "crates/iris-ingest/tests/log_bounds.rs"
 count = 2
-reason = "written before the rule; brought to it when the file next changes"
-
-[[waiver]]
-rule = "full-path-type"
-path = "crates/iris-ingest/tests/replay_server.rs"
-count = 14
 reason = "written before the rule; brought to it when the file next changes"
 
 [[waiver]]
@@ -1504,12 +1486,6 @@ reason = "written before the rule; brought to it when the file next changes"
 rule = "possessive-code-span"
 path = "crates/iris-events/src/media.rs"
 count = 2
-reason = "written before the rule; brought to it when the file next changes"
-
-[[waiver]]
-rule = "possessive-code-span"
-path = "crates/iris-gui/src/main.rs"
-count = 1
 reason = "written before the rule; brought to it when the file next changes"
 
 [[waiver]]
@@ -1816,12 +1792,6 @@ reason = "written before the rule; brought to it when the file next changes"
 rule = "sentence-length"
 path = "crates/iris-gui/README.md"
 count = 16
-reason = "written before the rule; brought to it when the file next changes"
-
-[[waiver]]
-rule = "sentence-length"
-path = "crates/iris-gui/src/main.rs"
-count = 2
 reason = "written before the rule; brought to it when the file next changes"
 
 [[waiver]]
@@ -2235,7 +2205,7 @@ reason = "written before the rule; brought to it when the file next changes"
 [[waiver]]
 rule = "sentence-length"
 path = "docs/research/05-ingest-events.md"
-count = 32
+count = 31
 reason = "written before the rule; brought to it when the file next changes"
 
 [[waiver]]
@@ -2608,12 +2578,6 @@ reason = "written before the rule; brought to it when the file next changes"
 rule = "test-name-and"
 path = "crates/iris-events/src/transport.rs"
 count = 2
-reason = "written before the rule; brought to it when the file next changes"
-
-[[waiver]]
-rule = "test-name-and"
-path = "crates/iris-gui/src/main.rs"
-count = 5
 reason = "written before the rule; brought to it when the file next changes"
 
 [[waiver]]

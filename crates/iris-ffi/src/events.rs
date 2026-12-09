@@ -1,11 +1,17 @@
-//! The events of a camera in a window, as Swift asks them: the request of a
-//! page of events and the check of its answer.
+//! The pages of the events of a camera in a window, as Swift reads them: the
+//! request of each page, the answer it takes, and the events read so far.
+//! The pages read at most
+//! [`MAX_WINDOW_EVENTS`](iris_client::api::MAX_WINDOW_EVENTS)
+//! events of the window in pages of
+//! [`EVENT_PAGE`](iris_client::api::EVENT_PAGE).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use iris_client::api::{Call, EventId, EventKind, EventRecord, answer};
+use iris_client::api::{self, Call, EventId, EventKind, EventRecord, Retention, answer};
+use iris_client::origin;
 use iris_core::id::CameraId;
 use iris_core::time::WallUs;
+use uniffi::Object;
 
 use crate::error::ClientError;
 use crate::origin::ApiOrigin;
@@ -39,7 +45,7 @@ pub enum EventKind {
 /// An event as the daemon lists it: [`EventRecord`] of `iris-client`,
 /// declared here so that UniFFI exports it as a record. A field that
 /// `iris-client` adds fails this declaration at compile time. The example on
-/// [`ApiOrigin::check_events`] reads one.
+/// [`ApiOrigin::event_pages`] reads one.
 #[uniffi::remote(Record)]
 pub struct EventRecord {
     /// The id the catalog of the daemon gives the event.
@@ -78,52 +84,92 @@ pub fn event_label(kind: EventKind) -> String {
     kind.label().to_owned()
 }
 
+/// The pages of the events of a camera in a window, as
+/// [`EventPages`](api::EventPages) of `iris-client` reads them, behind a
+/// lock. [`EventPages::request`] gives the request of the next page, or
+/// nothing once the list is finished. [`EventPages::answer`] takes the
+/// answer to the request it gave last. [`EventPages::events`] gives the
+/// events read so far, oldest first. [`EventPages::reached_limit`] says
+/// whether the list stopped at the most events a viewer reads. The example
+/// on [`ApiOrigin::event_pages`] drives them to their end.
+#[derive(Debug, Object)]
+pub struct EventPages {
+    /// The origin of the daemon's API that the pages ask.
+    origin: origin::ApiOrigin,
+    /// The pages of the events of `iris-client`.
+    pages: Mutex<api::EventPages>,
+}
+
 #[uniffi::export]
-impl ApiOrigin {
-    /// The request of the events of `camera` inside `window`, oldest first,
-    /// at most `limit` of them: `GET /api/events`, as
-    /// [`events`](iris_client::origin::ApiOrigin::events) of `iris-client`
-    /// builds it. `camera` is the id of a camera of the list, as text.
-    ///
-    /// # Errors
-    ///
-    /// [`ClientError::Answer`] when `camera` is no camera id, and with
-    /// "invalid event page limit" when `limit` is not 1 to 10,000.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use iris_ffi::{ApiOrigin, ClientError, TimeWindow};
-    ///
-    /// let origin = ApiOrigin::parse("https://nvr.example:8443")?;
-    /// let window = TimeWindow::new(0, 60_000_000)?;
-    /// let request = origin.events("cam1", &window, 100)?;
-    /// assert_eq!(
-    ///     request.url(),
-    ///     "https://nvr.example:8443/api/events?camera=cam1&from=0&to=60000000&limit=100"
-    /// );
-    /// # Ok::<(), ClientError>(())
-    /// ```
-    pub fn events(
-        &self,
-        camera: &str,
-        window: &TimeWindow,
-        limit: u32,
-    ) -> Result<Arc<HttpRequest>, ClientError> {
-        let camera = CameraId::try_new(camera)?;
-        let request = self.0.events(&camera, window.0, page(limit))?;
-        Ok(Arc::new(HttpRequest::new(request)))
+impl EventPages {
+    /// The request of the next page, or nothing once the list is finished.
+    /// The example on [`ApiOrigin::event_pages`] runs it.
+    #[must_use]
+    pub fn request(&self) -> Option<Arc<HttpRequest>> {
+        self.pages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .request(&self.origin)
+            .map(|request| Arc::new(HttpRequest::new(request)))
     }
 
-    /// Checks the answer to [`ApiOrigin::events`] for `window` and `limit`,
-    /// as [`answer::events`] of `iris-client` does. `head` and `body` are
-    /// those of [`ApiOrigin::check_cameras`].
+    /// Takes the answer to the request that [`EventPages::request`] gave
+    /// last, as [`EventPages::answer`](api::EventPages::answer) of
+    /// `iris-client` does. A page with no event finishes the list. A page
+    /// that repeats an id of an earlier page is refused.
     ///
     /// # Errors
     ///
-    /// The refusals of [`ApiOrigin::check_cameras`], for this call. A page
-    /// that breaks a rule of `iris-client` is a [`ClientError::Answer`]: more
-    /// events than `limit`, an event outside the window, or an id twice.
+    /// [`ClientError::Refused`] for a status that is no `2xx`, and
+    /// [`ClientError::Answer`] for an answer that breaks a rule of
+    /// `iris-client`, or whose URL is no URL. A refused answer leaves the
+    /// pages as they were. The example on [`ApiOrigin::event_pages`] runs it.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "UniFFI lifts each argument by value"
+    )]
+    pub fn answer(&self, head: &AnswerHead, body: Option<Vec<u8>>) -> Result<(), ClientError> {
+        let mut pages = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
+        head.checked(Call::Events, body.as_deref(), |answer| {
+            pages.answer(&self.origin, answer)
+        })
+    }
+
+    /// Whether the list stopped at the most events of a window that a viewer
+    /// reads, [`MAX_WINDOW_EVENTS`](iris_client::api::MAX_WINDOW_EVENTS).
+    /// The example on [`ApiOrigin::event_pages`] reads it.
+    #[must_use]
+    pub fn reached_limit(&self) -> bool {
+        self.pages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reached_limit()
+    }
+
+    /// The events read so far, oldest first, whether or not the list is
+    /// finished. The example on [`ApiOrigin::event_pages`] reads one.
+    #[must_use]
+    pub fn events(&self) -> Vec<EventRecord> {
+        self.pages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .events()
+            .to_vec()
+    }
+}
+
+#[uniffi::export]
+impl ApiOrigin {
+    /// The pages of the events of `camera` in `window`, with no page read:
+    /// [`EventPages::new`](api::EventPages::new) of `iris-client` makes them.
+    /// They read at most [`MAX_WINDOW_EVENTS`](iris_client::api::MAX_WINDOW_EVENTS)
+    /// events of the window in pages of
+    /// [`EVENT_PAGE`](iris_client::api::EVENT_PAGE). `camera` is the id of a
+    /// camera of the list, as text.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Answer`] when `camera` is no camera id.
     ///
     /// # Example
     ///
@@ -132,44 +178,228 @@ impl ApiOrigin {
     ///
     /// let origin = ApiOrigin::parse("https://nvr.example:8443")?;
     /// let window = TimeWindow::new(0, 60_000_000)?;
+    /// let pages = origin.event_pages("cam1", &window)?;
+    /// let request = pages.request().expect("a first request");
+    /// assert_eq!(
+    ///     request.url(),
+    ///     "https://nvr.example:8443/api/events?camera=cam1&from=0&to=60000000&limit=2000"
+    /// );
     /// let head = AnswerHead {
     ///     status: 200,
     ///     content_type: Some("application/json".to_owned()),
-    ///     final_url: origin.events("cam1", &window, 100)?.url(),
+    ///     final_url: request.url(),
     /// };
     /// let body = br#"[{"id":7,"kind":"motion","nvr_time":5000000,
     ///                  "retain_until_us":null}]"#;
-    /// let events = origin.check_events(&head, Some(body.to_vec()), &window, 100)?;
-    /// assert_eq!(events[0].nvr_time.get(), 5_000_000);
-    /// assert_eq!(event_label(events[0].kind.clone()), "motion");
+    /// pages.answer(&head, Some(body.to_vec()))?;
+    /// let request = pages.request().expect("a request after a page");
+    /// assert!(request.url().ends_with("&limit=2000&after_us=5000000&after_id=7"));
+    /// let head = AnswerHead {
+    ///     status: 200,
+    ///     content_type: Some("application/json".to_owned()),
+    ///     final_url: request.url(),
+    /// };
+    /// pages.answer(&head, Some(b"[]".to_vec()))?;
+    /// assert!(pages.request().is_none());
+    /// assert!(!pages.reached_limit());
+    /// assert_eq!(pages.events().len(), 1);
+    /// assert_eq!(pages.events()[0].id.get(), 7);
+    /// assert_eq!(event_label(pages.events()[0].kind.clone()), "motion");
     /// # Ok::<(), ClientError>(())
     /// ```
+    pub fn event_pages(
+        &self,
+        camera: &str,
+        window: &TimeWindow,
+    ) -> Result<Arc<EventPages>, ClientError> {
+        let camera = CameraId::try_new(camera)?;
+        Ok(Arc::new(EventPages {
+            origin: self.0.clone(),
+            pages: Mutex::new(api::EventPages::new(camera, window.0)),
+        }))
+    }
+}
+
+#[uniffi::export]
+impl ApiOrigin {
+    /// The request that keeps the footage around the event `id` from
+    /// retention until `until`, or releases it when `until` is nothing:
+    /// `POST /api/events/{id}/retain`, as
+    /// [`retain_event`](iris_client::origin::ApiOrigin::retain_event) of
+    /// `iris-client` builds it. The request has a body, which the transport
+    /// sends.
+    ///
+    /// # Errors
+    ///
+    /// The function refuses nothing. An id that is none fails its lift, which
+    /// UniFFI returns as the error of this call.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use iris_core::time::WallUs;
+    /// use iris_ffi::{AnswerHead, ApiOrigin, ClientError, EventId};
+    ///
+    /// let origin = ApiOrigin::parse("https://nvr.example:8443")?;
+    /// let id = EventId::try_new(7).map_err(ClientError::from)?;
+    /// let keep = origin.retain_event(id, Some(WallUs::new(90_000_000)))?;
+    /// assert_eq!(keep.method(), "POST");
+    /// assert_eq!(keep.url(), "https://nvr.example:8443/api/events/7/retain");
+    /// assert_eq!(keep.body(), Some(br#"{"until":"90000000"}"#.to_vec()));
+    /// // The daemon answers with the event as its list gives it.
+    /// let head = AnswerHead {
+    ///     status: 200,
+    ///     content_type: Some("application/json".to_owned()),
+    ///     final_url: keep.url(),
+    /// };
+    /// let body = br#"{"id":7,"kind":"motion","nvr_time":5000000,
+    ///                 "retain_until_us":90000000}"#;
+    /// let kept = origin.check_retain_event(&head, Some(body.to_vec()), id)?;
+    /// assert_eq!(kept.retain_until, Some(WallUs::new(90_000_000)));
+    /// # Ok::<(), ClientError>(())
+    /// ```
+    pub fn retain_event(
+        &self,
+        id: EventId,
+        until: Option<WallUs>,
+    ) -> Result<Arc<HttpRequest>, ClientError> {
+        let retention = until.map_or(Retention::Release, Retention::Until);
+        let request = self.0.retain_event(id, retention);
+        Ok(Arc::new(HttpRequest::new(request)))
+    }
+
+    /// Checks the answer to [`ApiOrigin::retain_event`] for the event `id`,
+    /// as [`answer::retain_event`] of `iris-client` checks it, and gives the
+    /// event as the daemon lists it after the change. The example of
+    /// [`ApiOrigin::retain_event`] checks one.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Refused`] for a status that is no `2xx`, and
+    /// [`ClientError::Answer`] for an answer that breaks a rule of
+    /// `iris-client`, among them an event with another id.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "UniFFI lifts each argument by value"
     )]
-    pub fn check_events(
+    pub fn check_retain_event(
         &self,
         head: &AnswerHead,
         body: Option<Vec<u8>>,
-        window: &TimeWindow,
-        limit: u32,
-    ) -> Result<Vec<EventRecord>, ClientError> {
-        head.checked(Call::Events, body.as_deref(), |answer| {
-            answer::events(&self.0, answer, window.0, page(limit))
+        id: EventId,
+    ) -> Result<EventRecord, ClientError> {
+        head.checked(Call::RetainEvent, body.as_deref(), |answer| {
+            answer::retain_event(&self.0, answer, id)
         })
     }
 }
 
-/// The length of a page of `limit` events as `iris-client` counts it. A
-/// `usize` holds every `u32` on the targets of the binding, and a count it
-/// could not hold is past every page the API takes.
-fn page(limit: u32) -> usize {
-    usize::try_from(limit).unwrap_or(usize::MAX)
+#[cfg(test)]
+mod keeping {
+    use super::*;
+
+    /// The origin of these tests.
+    fn origin() -> Arc<ApiOrigin> {
+        ApiOrigin::parse("https://nvr.example:8443").expect("an origin")
+    }
+
+    /// The event 7.
+    fn seven() -> EventId {
+        EventId::try_new(7).expect("an id")
+    }
+
+    /// The head of an answer with `status` from the URL of the request.
+    fn head(status: u16) -> AnswerHead {
+        AnswerHead {
+            status,
+            content_type: Some("application/json".to_owned()),
+            final_url: "https://nvr.example:8443/api/events/7/retain".to_owned(),
+        }
+    }
+
+    /// The event `id` as the daemon lists it, kept until `until`.
+    fn event(id: i64, until: &str) -> Vec<u8> {
+        format!(r#"{{"id":{id},"kind":"motion","nvr_time":5000000,"retain_until_us":{until}}}"#)
+            .into_bytes()
+    }
+
+    #[test]
+    fn an_event_is_kept_with_a_post_at_its_path() {
+        let request = origin()
+            .retain_event(seven(), Some(WallUs::new(90_000_000)))
+            .expect("a request");
+        assert_eq!(
+            (request.method(), request.url()),
+            (
+                "POST".to_owned(),
+                "https://nvr.example:8443/api/events/7/retain".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn the_body_of_a_keep_holds_the_time_as_text() {
+        let request = origin()
+            .retain_event(seven(), Some(WallUs::new(90_000_000)))
+            .expect("a request");
+        assert_eq!(request.body(), Some(br#"{"until":"90000000"}"#.to_vec()));
+    }
+
+    #[test]
+    fn the_body_of_a_release_holds_null() {
+        let request = origin().retain_event(seven(), None).expect("a request");
+        assert_eq!(request.body(), Some(br#"{"until":null}"#.to_vec()));
+    }
+
+    #[test]
+    fn a_request_that_sends_nothing_has_no_body() {
+        assert_eq!(origin().cameras().body(), None);
+    }
+
+    #[test]
+    fn the_answer_of_a_keep_gives_the_event_as_it_is_kept() {
+        let kept = origin()
+            .check_retain_event(&head(200), Some(event(7, "90000000")), seven())
+            .expect("an event");
+        assert_eq!(
+            (kept.id, kept.retain_until),
+            (seven(), Some(WallUs::new(90_000_000)))
+        );
+    }
+
+    #[test]
+    fn the_answer_of_a_release_gives_the_event_as_it_is_released() {
+        let released = origin()
+            .check_retain_event(&head(200), Some(event(7, "null")), seven())
+            .expect("an event");
+        assert_eq!(released.retain_until, None);
+    }
+
+    #[test]
+    fn an_answer_with_another_event_is_refused() {
+        let refused = origin().check_retain_event(&head(200), Some(event(8, "null")), seven());
+        assert_eq!(
+            refused.err().map(|refusal| refusal.to_string()).as_deref(),
+            Some("retain response changed the event id")
+        );
+    }
+
+    #[test]
+    fn a_keep_that_the_daemon_refuses_keeps_its_status() {
+        let body = Some(br#"{"error":"not found"}"#.to_vec());
+        let refused = origin().check_retain_event(&head(404), body, seven());
+        assert!(
+            matches!(refused, Err(ClientError::Refused { status: 404, .. })),
+            "{refused:?}"
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write;
+
+    use iris_client::api::{EVENT_PAGE, MAX_WINDOW_EVENTS};
     use uniffi::{Lift, Lower};
 
     use super::*;
@@ -185,22 +415,24 @@ mod tests {
         TimeWindow::new(0, 60_000_000).expect("a window")
     }
 
-    /// The URL that the request of a page of 100 events of `cam1` is sent to.
+    /// The URL that the request of the first page of the events of `cam1` in
+    /// the first minute is sent to.
     const URL: &str = "https://nvr.example:8443/api/events\
-                       ?camera=cam1&from=0&to=60000000&limit=100";
+                       ?camera=cam1&from=0&to=60000000&limit=2000";
 
-    /// The head of an answer with `status` from [`URL`].
-    fn head(status: u16) -> AnswerHead {
+    /// The head of an answer with `status` from the URL `url`.
+    fn head(status: u16, url: String) -> AnswerHead {
         AnswerHead {
             status,
             content_type: Some("application/json".to_owned()),
-            final_url: URL.to_owned(),
+            final_url: url,
         }
     }
 
-    /// The check of an answer of 200 with `body` for a page of `limit`.
-    fn checked(body: &str, limit: u32) -> Result<Vec<EventRecord>, ClientError> {
-        origin().check_events(&head(200), Some(body.as_bytes().to_vec()), &minute(), limit)
+    /// The pages of the events of `cam1` in the first minute, with no page
+    /// read.
+    fn pages() -> Arc<EventPages> {
+        origin().event_pages("cam1", &minute()).expect("pages")
     }
 
     /// The text of the refusal of `result`.
@@ -216,40 +448,17 @@ mod tests {
     ]"#;
 
     #[test]
-    fn the_events_are_asked_of_the_camera_for_the_window() {
-        let request = origin().events("cam1", &minute(), 100);
-        assert_eq!(request.map(|request| request.url()).as_deref(), Ok(URL));
+    fn the_first_page_is_asked_of_the_camera_for_the_window() {
+        let request = pages().request().expect("a request");
+        assert_eq!(request.url(), URL);
     }
 
     #[test]
-    fn a_text_that_is_no_camera_id_gives_no_request() {
-        let refused = origin().events("Front Door", &minute(), 100);
+    fn a_text_that_is_no_camera_id_gives_no_pages() {
+        let refused = origin().event_pages("Front Door", &minute());
         assert_eq!(
             refusal(refused).as_deref(),
             Some("camera id \"Front Door\" must be 1-32 characters from [a-z0-9_-]")
-        );
-    }
-
-    #[test]
-    fn a_page_of_no_events_is_refused() {
-        let refused = origin().events("cam1", &minute(), 0);
-        assert_eq!(
-            refusal(refused).as_deref(),
-            Some("invalid event page limit")
-        );
-    }
-
-    #[test]
-    fn a_page_of_the_most_events_is_asked() {
-        assert!(origin().events("cam1", &minute(), 10_000).is_ok());
-    }
-
-    #[test]
-    fn a_page_past_the_most_events_is_refused() {
-        let refused = origin().events("cam1", &minute(), 10_001);
-        assert_eq!(
-            refusal(refused).as_deref(),
-            Some("invalid event page limit")
         );
     }
 
@@ -261,27 +470,137 @@ mod tests {
             nvr_time: WallUs::new(5_000_000),
             retain_until: None,
         };
-        assert_eq!(checked(PAGE, 100).map(|page| page[0].clone()), Ok(motion));
+        let pages = pages();
+        let request = pages.request().expect("a request");
+        pages
+            .answer(&head(200, request.url()), Some(PAGE.as_bytes().to_vec()))
+            .expect("an answer");
+        assert_eq!(pages.events()[0].clone(), motion);
+        assert_eq!(
+            pages
+                .events()
+                .iter()
+                .map(|event| (event.id.get(), event.nvr_time.get()))
+                .collect::<Vec<_>>(),
+            [(7, 5_000_000), (8, 6_000_000)]
+        );
     }
 
     #[test]
     fn a_retained_event_is_given_with_the_time_it_is_kept_until() {
-        let kept = checked(PAGE, 100).map(|page| page[1].retain_until);
-        assert_eq!(kept, Ok(Some(WallUs::new(90_000_000))));
+        let pages = pages();
+        let request = pages.request().expect("a request");
+        pages
+            .answer(&head(200, request.url()), Some(PAGE.as_bytes().to_vec()))
+            .expect("an answer");
+        assert_eq!(
+            pages.events()[1].retain_until,
+            Some(WallUs::new(90_000_000))
+        );
     }
 
     #[test]
-    fn a_page_longer_than_was_asked_is_refused() {
+    fn the_page_after_a_page_is_asked_after_its_last_event() {
+        let pages = pages();
+        let request = pages.request().expect("a request");
+        pages
+            .answer(&head(200, request.url()), Some(PAGE.as_bytes().to_vec()))
+            .expect("an answer");
+        let request = pages.request().expect("a request");
+        let url = request.url();
+        assert!(
+            url.ends_with("&limit=2000&after_us=6000000&after_id=8"),
+            "{url}"
+        );
+    }
+
+    #[test]
+    fn an_empty_page_ends_the_pages() {
+        let pages = pages();
+        let request = pages.request().expect("a request");
+        pages
+            .answer(&head(200, request.url()), Some(PAGE.as_bytes().to_vec()))
+            .expect("an answer");
+        let request = pages.request().expect("a request");
+        pages
+            .answer(&head(200, request.url()), Some(b"[]".to_vec()))
+            .expect("an answer");
+        assert!(pages.request().is_none());
+        assert!(!pages.reached_limit());
         assert_eq!(
-            refusal(checked(PAGE, 1)).as_deref(),
-            Some("too many events in response")
+            pages
+                .events()
+                .iter()
+                .map(|event| (event.id.get(), event.nvr_time.get()))
+                .collect::<Vec<_>>(),
+            [(7, 5_000_000), (8, 6_000_000)]
+        );
+    }
+
+    #[test]
+    fn the_pages_stop_at_the_most_events_of_a_window() {
+        let pages = pages();
+        for answered in 0..MAX_WINDOW_EVENTS / EVENT_PAGE {
+            let Some(request) = pages.request() else {
+                panic!("page {} had no request", answered + 1);
+            };
+            let mut body = String::from("[");
+            for n in 0..EVENT_PAGE {
+                let id = answered * EVENT_PAGE + n + 1;
+                let time = id;
+                if n > 0 {
+                    body.push(',');
+                }
+                write!(
+                    body,
+                    r#"{{"id":{id},"kind":"motion","nvr_time":{time},"retain_until_us":null}}"#
+                )
+                .expect("a body");
+            }
+            body.push(']');
+            pages
+                .answer(&head(200, request.url()), Some(body.into_bytes()))
+                .expect("an answer");
+        }
+        assert!(pages.request().is_none());
+        assert!(pages.reached_limit());
+        assert_eq!(pages.events().len(), MAX_WINDOW_EVENTS);
+    }
+
+    #[test]
+    fn a_page_that_repeats_the_page_before_is_refused() {
+        let pages = pages();
+        let request = pages.request().expect("a request");
+        pages
+            .answer(&head(200, request.url()), Some(PAGE.as_bytes().to_vec()))
+            .expect("an answer");
+        let current = pages.request().expect("a request");
+        let refused = pages
+            .answer(&head(200, current.url()), Some(PAGE.as_bytes().to_vec()))
+            .expect_err("a refusal");
+        assert!(matches!(refused, ClientError::Answer { .. }), "{refused:?}");
+        assert_eq!(refused.to_string(), "events are out of order in response");
+        assert_eq!(
+            pages
+                .events()
+                .iter()
+                .map(|event| event.id.get())
+                .collect::<Vec<_>>(),
+            [7, 8]
         );
     }
 
     #[test]
     fn a_refused_status_keeps_its_number() {
+        let pages = pages();
+        let request = pages.request().expect("a request");
+        pages
+            .answer(&head(200, request.url()), Some(PAGE.as_bytes().to_vec()))
+            .expect("an answer");
+        let current = pages.request().expect("a request");
+        let before = current.url();
         let body = br#"{"error":"the bearer is not valid"}"#.to_vec();
-        let refused = origin().check_events(&head(401), Some(body), &minute(), 100);
+        let refused = pages.answer(&head(401, current.url()), Some(body));
         assert_eq!(
             refused,
             Err(ClientError::Refused {
@@ -291,13 +610,13 @@ mod tests {
                     .to_owned(),
             })
         );
+        assert_eq!(pages.request().expect("a request").url(), before);
     }
 
     #[test]
     fn an_answer_whose_url_is_no_url_is_refused_as_from_another_origin() {
-        let mut head = head(200);
-        head.final_url = "no url".to_owned();
-        let refused = origin().check_events(&head, Some(b"[]".to_vec()), &minute(), 100);
+        let pages = pages();
+        let refused = pages.answer(&head(200, "no url".to_owned()), Some(b"[]".to_vec()));
         assert_eq!(
             refusal(refused).as_deref(),
             Some("the answer to listing the events came from another origin")

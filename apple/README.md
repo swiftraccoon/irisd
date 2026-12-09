@@ -26,9 +26,15 @@ behind a `just` recipe of one line.
   `Connection.swift` is the model the views show. It takes the text of an origin and of a
   bearer to the camera list or to one refusal, and sends nothing before the origin is accepted
   and a bearer is at hand. An empty bearer field means the bearer saved for the origin typed.
+  At launch it connects with the remembered origin and the bearer saved for it, and a Keychain
+  that refuses to give the bearer is shown as a refusal.
   `LiveSocket.swift` carries one session of a live feed over `URLSessionWebSocketTask`, with
   the bearer in its handshake. It admits a message up to the limit that the binding gives,
   follows no redirect, and names the end of a session as `iris-client` does.
+  A session in which nothing arrives for the limit of silence of the binding (`liveSilence()`,
+  ten seconds) ends as failed. The socket races each receive against a clock and cancels its task
+  when the clock wins. The limit covers the answer to the handshake, the first message, and each
+  next one.
   `LiveFeed.swift` runs the sessions of one stream of one camera until it is cancelled. After
   each session it asks the reconnect policy of `iris-client`, through the binding, when to
   connect again. It hands each message to its view, and tells the view how a session ended.
@@ -78,7 +84,49 @@ behind a `just` recipe of one line.
   picked, hands its selection to the loader of the playlists, and opens it in a player
   behind a protocol. A window asked for while another is fetched takes its place. It reads
   the player every quarter second for the playhead, and seeks where the timeline is
-  touched: to an event within five seconds, and otherwise to the time touched.
+  touched: to an event within five seconds, and otherwise to the time touched. It holds
+  the two marks of an export, each set at the place of the player, and what they make by
+  the rule of `iris-client`. A window that opens has no mark. It owns the export of the
+  camera and starts it over the marked range. Leaving playback stops that export and
+  removes its file.
+  The model of playback keeps the event at the playhead for thirty days, or releases one
+  that is kept, through the loader of `Recording.swift`. It holds the events of the window
+  as the daemon answers them. The transport sends the body of that request as JSON.
+  `Discovery.swift` is the search for cameras on the network of the daemon: it asks the daemon for a
+  probe of three seconds and shows the devices that answer, or the refusal. `AddCamera.swift` is the
+  form that adds a camera: what a person types, the lookup that fills the two stream URLs from the
+  profiles of the camera, and the request that adds it. The rules of the form are those of
+  `iris-client`. The form holds the password of the camera until the daemon has added the camera,
+  and nothing prints it. It says when its origin is plain HTTP, over which the password crosses the
+  network unencrypted. The connection removes a camera that the API added, and lists its cameras
+  again after an add or a removal, which closes the views of the list before it. A removal lists
+  again unless another attempt or a sign-out followed its request.
+  `PictureInPicture.swift` is the model of Picture in Picture of one view, and
+  `LayerFloating.swift` the controller of the platform behind it. The focused live view
+  and playback each offer it with a button, and a view that stops brings its picture back.
+  A focused view keeps the audio of the device quietly while it is focused, which an iPhone
+  needs before it floats a picture, and runs in the background while its picture floats.
+  Playback whose picture comes back while the app is in the background is paused.
+  `DeviceAudio.swift` is the audio session of the device: active while a sound plays or a
+  view keeps it, and mixed with the sound of other apps while nothing plays.
+  `Thumbnails.swift` is the strip of thumbnails of a window: twelve slots, each the
+  keyframe of the main stream at the time `iris-client` places it, fetched two at once.
+  A strip that is loaded again or cleared takes nothing of the load before it.
+  `TimelineFills.swift` holds what the bar fills as values of the package. A `TimelineFill`
+  is a part of the bar and its rectangle in the bar's coordinates. `TimelineFills.ground`
+  gives the spans, then the events, then the ticks, and `TimelineFills.overlay` gives the
+  range between the two marks when both are set, then each mark, then the playhead.
+  `KeyframeImages.swift` makes the picture of a keyframe: it writes the answer to a file,
+  reads it with `AVAssetImageGenerator`, and removes the file. The model of playback loads
+  the strip when a window is ready and clears it when the window goes.
+  `ExportDownload.swift` is the downloader of an export. It checks the head of the answer
+  before it keeps any of the body, reports the bytes written, and hands the file to a check
+  before it moves it into place. It holds an activity of the system while it runs, without
+  which a Mac slows the download of an app that is not in front.
+  `Export.swift` is the model of one export: its request and its checks from `iris-client`,
+  its progress, a cancel, and its file under the name of `iris-client`. The file is kept
+  once `iris-client` finds it whole, since the system ends a download cut short without an
+  error.
   `RecordedPlayer.swift` is the player behind that protocol: an `AVPlayer` with the layer its
   picture is drawn in. It asks the loader for the playlists and holds the audio of the
   device while it plays.
@@ -93,8 +141,10 @@ behind a `just` recipe of one line.
   to the front. So a Mac app that is open takes a handoff the moment it arrives.
 - `IrisKit/Tests/IrisFFITests/` — tests that call each export of `iris-ffi` through the
   generated Swift, with the texts that the tests of the crate assert in Rust.
-- `IrisKit/Tests/LiveBytes/` — four messages of a live feed as the daemon builds them, which
-  both test targets read. A test of `iris-ffi` builds the same four and reads the file.
+- `IrisKit/Tests/LiveBytes/` — five messages of a live feed as the daemon builds them, which
+  both test targets read. A test of `iris-ffi` builds the same five and reads the file. One
+  is an init message whose parameter sets a platform decoder takes, for a session that a
+  test plays through the sink of a view.
 - `IrisKit/Tests/IrisKitTests/` — the tests of the hand-written Swift. `FixtureServer.swift` is
   an HTTP server on the loopback that the tests of the transport send to, and
   `LiveFixture.swift` a WebSocket server there for the tests of the live socket.
@@ -102,16 +152,30 @@ behind a `just` recipe of one line.
   27.0. `Iris.xcconfig` includes the signing file when it is there and names no team, no
   identifier, and no device.
 - `Iris/` — the sources of the app. `IrisApp.swift` holds one connection and connects again at
-  launch. `RootView.swift` shows the view of each phase, and the wait on the local network.
+  launch. Its scene is a single window on a Mac, where the app quits when the window closes.
+  `RootView.swift` shows the view of each phase, and the wait on the local network.
+  `DiscoveryView.swift` is the sheet that adds a camera: it lists the cameras that the
+  daemon finds on its network, and opens the form of the one a person picks, or of a typed
+  stream URL. `AddCameraView.swift` is that form, with what a request says at its foot,
+  outside the fields that scroll. The focused view removes a camera that the API added,
+  after a question. A view keeps its title in the bar on an iPhone, and the strip of
+  thumbnails lays each picture over its cell, so that no picture widens the view.
   `ConnectView.swift` takes the origin and the bearer and shows a refusal. `CamerasView.swift`
   shows the grid of live tiles or the one focused camera, and says so when the origin is
   plain HTTP. `PictureView.swift` holds a tile and the focused view, each a picture under the
   caption of its state. The focused view of a camera with sound has the button of its sound.
   `PictureLayer.swift` hosts the layer of a picture in a view. `PlaybackView.swift` holds the
-  playback of a camera: the picture of the player, the timeline drawn in a canvas, and the
-  controls of the window.
+  playback of a camera. It shows the picture of the player, the strip of thumbnails, and the
+  timeline drawn in a canvas. The canvas fills the rectangles of `TimelineFills`. It shows the
+  controls of the window, and the buttons of the two marks of an export. A touch on a
+  thumbnail seeks to its time. A row names the event at the playhead with the button that
+  keeps or releases it, and opens the list of the events of the window, where a touch on
+  one seeks to it. A last row starts
+  the export of the marked range and shows its progress with a way to stop it. It hands
+  the file to the share sheet of an iPhone or to a save panel of a Mac.
   `Info.plist` holds the Local Network description and the transport-security exceptions: the
-  private and shared ranges and the loopback that `iris-client` admits for plain HTTP.
+  private and shared ranges and the loopback that `iris-client` admits for plain HTTP. It
+  names the audio background mode, without which an iPhone floats no picture.
   `Iris.entitlements` names the keychain access group of the app.
 - `IrisKit/Generated/` — what `just apple-ffi` writes, which git ignores: the XCFramework of the
   binding, `iris_ffiFFI.xcframework`, and the Swift that UniFFI generates for it,
@@ -127,8 +191,10 @@ plays while it is on screen, and sixteen play at once at most. A tile that shows
 says why: that it connects, that the daemon refused the feed, or that the feed failed.
 
 A tap on a tile focuses its camera. Its main stream plays alone, and a button leads back to
-the grid. A camera with sound has a button that turns the sound on and off. The sound is off
-at first. Once it plays, the picture is held half a second, so that the two agree.
+the grid. Its picture is held half a second from its first frame, so that the frames behind
+a keyframe, which arrive late, are shown at their pace. A camera with sound has a button
+that turns the sound on and off. The sound is off at first, and plays against the picture
+that is held. A tile of the grid is not held: it shows each frame on arrival.
 
 A button of the focused view opens the recordings of its camera, on the last hour. The main
 stream plays with its recorded sound, under a timeline that shows what was recorded and the
@@ -137,7 +203,8 @@ seconds of it. A menu picks 15 minutes, an hour, six hours, or 24 hours, and two
 step the window earlier or later. No live view runs while recordings are open.
 
 On an iPhone the live views stop while the app is in the background, and start again when
-it returns. A recording is paused there.
+it returns. A recording is paused there. A camera list that arrives while the app is in
+the background starts no live view until the app returns.
 
 No program checks how a picture looks or how a sound is heard
 (`docs/research/15-apple-clients.md` §10). A person checks these by looking and listening.
@@ -230,6 +297,20 @@ the signing file. It stops at once when that file is absent. It stops too when t
 build print a warning of the compiler: neither command fails on one. Run it after any change
 to this tree or to `crates/iris-ffi`: `just check` leaves it out, and CI has no Mac.
 
+The suite `TimelineDrawCostTests` measures the bar's rectangles, their filling into a bitmap, and a
+canvas render. It is off unless `IRIS_MEASURE` is `1`, and is measured in a release build, since a
+debug build is slower (`docs/research/15-apple-clients.md` §11 has a figure of each).
+`IRIS_MEASURE=1 swift test -c release -Xswiftc -enable-testing --package-path apple/IrisKit
+--scratch-path target/apple-swiftpm-release --filter TimelineDrawCost` runs it and prints one line
+per count of events with the rectangles and the medians of the ground, bitmap, and canvas.
+
+The suite `LiveSilenceProbeTests` measures what the platform's WebSocket task does with a session
+that is open and silent. It runs cases with the default timeouts, with a request timeout and a
+session timeout, with messages and with pings, with a handshake that is never answered, and after
+a cancel. It is off unless `IRIS_PROBE` is `1`; `IRIS_PROBE=1 swift test --package-path
+apple/IrisKit --scratch-path target/apple-swiftpm --filter LiveSilenceProbe` runs it, prints one
+line for each case, and takes over two minutes, since one case waits 130 seconds.
+
 The signed macOS app is left at `target/apple-xcode/Build/Products/Release/Iris.app`. To work
 in Xcode, run `xcodegen generate --spec apple/project.yml` and open the project it writes
 beside that file, `Iris.xcodeproj`, which git ignores.
@@ -267,14 +348,20 @@ without the other stops the recipe.
 ## Checking against a daemon
 
 `just apple-live` fetches the camera list of a running daemon through the Swift transport and
-passes it through the check of `iris-client`, in a test process on macOS. It then opens the
-live feed of the sub stream of the first camera and reads thirty samples through the live
-decoder. It fetches the last ten minutes of that stream as a recording and passes each
-answer through its check. The same two variables name the daemon: `IRISD_API` its origin,
-and `IRISD_TOKEN` its bearer.
+passes it through the check of `iris-client`, in a test process on macOS. It then opens the live
+feed of the sub stream, of the main stream, and of its sound when the camera has sound, one session
+at a time. It reads thirty samples of each through the live decoder. It notes what each init
+segment configured. It fetches the last ten minutes of the sub stream as a recording and passes
+each answer through its check. It reads the events of a day of that camera page after page and
+passes each answer through its check. It downloads an export of a minute of that camera's main
+stream through the app's export and finds it whole. The same two variables name the daemon:
+`IRISD_API` its origin, and `IRISD_TOKEN` its bearer.
 
-The recipe prints neither value and puts neither in an argument. It stops when either is
-missing. The suite it runs, `LiveDaemon`, is skipped in every other run of the tests.
+The recipe prints neither value and puts neither in an argument. It stops when either is missing.
+A failure of the suite shows an error of the platform as its code, such as `transport(-1004)`
+when nothing listens. It shows an origin that the client refuses as `origin`, without the client's
+words, which can name the host. The suite it runs, `LiveDaemon`, is skipped in every other run of
+the tests.
 
 ## On an iPhone
 

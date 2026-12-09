@@ -95,12 +95,14 @@ Backpressure rules: camera sockets are never blocked on disk or DB; the writer q
 bounded by complete-fragment count. A rejected recording fragment ends continuity and
 records one gap for the consecutive loss epoch; dependent recording frames are discarded
 until a sync frame can start a run at decode time zero. Live publication continues.
-The live fast-start cache holds at most 600 frame references and 64 MiB of payload from one
-sync frame, and abandons that run on overflow. Subscriber fan-out stores a frame once for
-all subscribers and is bounded by both its configured frame count and 64 MiB of payload per
-stream. A subscriber that falls behind receives a lag result and resumes only at a sync
-frame; without subscribers the fan-out retains no payload. The two live windows share
-`Bytes` allocations where they overlap.
+The live fast-start cache holds at most 600 frame references and 64 MiB of payload from one sync
+frame, and abandons that run on overflow. The cache is replayed to a session only while its newest
+frame is at most 5 seconds old (`RECENT_AGE`), so a stall leaves it unreplayed and a stream that is
+well loses nothing (`docs/research/15-apple-clients.md` §3.22). Subscriber fan-out stores a frame
+once for all subscribers and is bounded by both its configured frame count and 64 MiB of payload per
+stream. A subscriber that falls behind receives a lag result and resumes only at a sync frame;
+without subscribers the fan-out retains no payload. The two live windows share `Bytes` allocations
+where they overlap.
 Configured roots have bounded queues and disk workers in an ordered fallback chain
 sharing the writer statistics. Unavailable roots with a fallback remain retired; the
 final root retries a sync fragment after a one-second cooldown and starts a discontinuity.

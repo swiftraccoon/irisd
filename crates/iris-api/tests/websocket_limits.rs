@@ -1,6 +1,7 @@
 //! WebSocket admission and message limits over loopback: inbound data closes
 //! with 1008, socket caps answer 503, oversized live frames are skipped or
-//! close with 1009, and a CRC-32C collision still announces its own init segment.
+//! close with 1009. A lagging client gets the init segment again at the next sync frame,
+//! and a CRC-32C collision still announces its own init segment.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -365,6 +366,62 @@ async fn a_frame_at_the_message_limit_is_delivered() {
     let (kind, fragment) = next_binary(&mut client).await;
     assert_eq!(kind, MSG_FRAGMENT);
     assert_eq!(1 + fragment.len(), MAX_LIVE_MESSAGE_BYTES);
+}
+
+/// A live client that misses frames is told so, and the session announces the
+/// init segment again at the first sync frame it can decode. Frames before that
+/// sync frame are skipped; the stream continues after it.
+#[tokio::test]
+async fn a_live_client_that_lags_gets_the_init_segment_again_then_the_next_sync_frame() {
+    let server = server().await;
+    let ring = &server.rings[0];
+    let entry = entry();
+    let mut client = connect(server.address, "/api/streams/cam1/main/live").await;
+    wait_until(|| ring.subscriber_count() == 1).await;
+    assert_eq!(
+        ring.subscriber_count(),
+        1,
+        "step 1: the session subscribed to the ring"
+    );
+
+    ring.publish(frame(&entry, 0, true, 64));
+    assert_eq!(
+        next_binary(&mut client).await,
+        (MSG_INIT, build_init_segment(&entry)),
+        "step 2: the first sync frame announces the init segment"
+    );
+    let (kind, fragment) = next_binary(&mut client).await;
+    assert_eq!(
+        (kind, decode_time(&fragment)),
+        (MSG_FRAGMENT, 0),
+        "step 2: the first sync frame is sent as a fragment"
+    );
+
+    // Twenty frames, more than the ring's sixteen: the subscriber misses five.
+    for index in 1..=20_u64 {
+        ring.publish(frame(&entry, index * 3_000, false, 64));
+    }
+    ring.publish(frame(&entry, 63_000, true, 64));
+
+    assert_eq!(
+        next_binary(&mut client).await,
+        (MSG_INIT, build_init_segment(&entry)),
+        "step 4: the lagged session announces the init segment again"
+    );
+    let (kind, fragment) = next_binary(&mut client).await;
+    assert_eq!(
+        (kind, decode_time(&fragment)),
+        (MSG_FRAGMENT, 63_000),
+        "step 5: the session resumes at the first sync frame after the lag"
+    );
+
+    ring.publish(frame(&entry, 66_000, false, 64));
+    let (kind, fragment) = next_binary(&mut client).await;
+    assert_eq!(
+        (kind, decode_time(&fragment)),
+        (MSG_FRAGMENT, 66_000),
+        "step 6: the stream continues after the sync frame"
+    );
 }
 
 /// CRC-32C (reflected polynomial 0x82f63b78) lookup table.

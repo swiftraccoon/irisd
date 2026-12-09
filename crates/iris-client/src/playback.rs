@@ -1,7 +1,8 @@
 //! A recorded window as a viewer plays it, apart from how the viewer hands it
 //! to its player. The module holds the playlists of one selection and the
 //! bodies a player is handed under fixed names. It also gives the times of a
-//! strip of thumbnails along the window and the file name of an export.
+//! strip of thumbnails along the window, and the range of an export with its
+//! file name.
 //!
 //! A viewer fetches a window's VOD playlist once, with the audio playlist of a
 //! main stream beside it, and checks each
@@ -101,7 +102,7 @@ use std::{fmt, iter, vec};
 use iris_core::id::{CameraId, StreamKind};
 use iris_core::time::WallUs;
 
-use crate::api::{Segment, VodPlaylist, Window};
+use crate::api::{ApiError, Segment, VodPlaylist, Window};
 use crate::vod::{self, PlaybackFragment};
 
 /// One recorded window's playlists as a viewer fetched them, once. The
@@ -353,12 +354,43 @@ pub fn export_name(camera: &CameraId, kind: StreamKind, from: WallUs) -> String 
     )
 }
 
+/// The export range of the marks `mark_in` and `mark_out` that a person sets
+/// on a timeline. It is `None` unless both are set and the out mark is after
+/// the in mark. Otherwise it is the window between the marks, or the refusal
+/// of a range longer than [`MAX_RANGE_US`](crate::api::MAX_RANGE_US), seven
+/// days.
+///
+/// # Example
+///
+/// ```
+/// use iris_client::playback;
+/// use iris_core::time::WallUs;
+///
+/// let (mark_in, mark_out) = (WallUs::new(1_000_000), WallUs::new(91_000_000));
+/// let range = playback::export_window(Some(mark_in), Some(mark_out));
+/// assert!(matches!(range, Some(Ok(window)) if window.to() == mark_out));
+/// // The marks the other way round are no range.
+/// assert!(playback::export_window(Some(mark_out), Some(mark_in)).is_none());
+/// ```
+#[must_use]
+pub fn export_window(
+    mark_in: Option<WallUs>,
+    mark_out: Option<WallUs>,
+) -> Option<Result<Window, ApiError>> {
+    match (mark_in, mark_out) {
+        (Some(mark_in), Some(mark_out)) if mark_out > mark_in => {
+            Some(Window::try_new(mark_in, mark_out))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use iris_core::time::MediaTicks;
 
     use super::*;
-    use crate::api::MAX_RANGE_US;
+    use crate::api::{MAX_RANGE_US, Rule};
 
     fn at(micros: i64) -> WallUs {
         WallUs::new(micros)
@@ -709,5 +741,65 @@ mod tests {
             export_name(&camera("cam1"), StreamKind::Sub, at(999_999)),
             export_name(&camera("cam1"), StreamKind::Sub, at(0))
         );
+    }
+
+    #[test]
+    fn no_marks_give_no_export_range() {
+        assert!(export_window(None, None).is_none());
+    }
+
+    #[test]
+    fn an_in_mark_alone_gives_no_export_range() {
+        assert!(export_window(Some(at(0)), None).is_none());
+    }
+
+    #[test]
+    fn an_out_mark_alone_gives_no_export_range() {
+        assert!(export_window(None, Some(at(1))).is_none());
+    }
+
+    #[test]
+    fn an_out_mark_at_the_in_mark_gives_no_export_range() {
+        assert!(export_window(Some(at(5)), Some(at(5))).is_none());
+    }
+
+    #[test]
+    fn an_out_mark_before_the_in_mark_gives_no_export_range() {
+        assert!(export_window(Some(at(5)), Some(at(4))).is_none());
+    }
+
+    #[test]
+    fn marks_a_window_admits_give_that_window() {
+        let range = export_window(Some(at(1)), Some(at(2)));
+        assert!(
+            matches!(range, Some(Ok(range)) if range == window(1, 2)),
+            "{range:?}"
+        );
+    }
+
+    #[test]
+    fn marks_seven_days_apart_give_their_window() {
+        let week = i64::try_from(MAX_RANGE_US).unwrap();
+        let range = export_window(Some(at(0)), Some(at(week)));
+        assert!(
+            matches!(range, Some(Ok(range)) if range == window(0, week)),
+            "{range:?}"
+        );
+    }
+
+    /// Marks a microsecond more than seven days apart give the refusal whose
+    /// text a viewer shows.
+    #[test]
+    fn marks_more_than_seven_days_apart_give_the_refusal_of_the_range() {
+        let week = i64::try_from(MAX_RANGE_US).unwrap();
+        let range = export_window(Some(at(0)), Some(at(week + 1)));
+        let Some(Err(refused)) = range else {
+            panic!("{range:?}");
+        };
+        assert!(
+            matches!(refused, ApiError::Invalid(Rule::TimeRangeTooLong)),
+            "{refused:?}"
+        );
+        assert_eq!(refused.to_string(), "time range exceeds seven days");
     }
 }

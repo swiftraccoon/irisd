@@ -192,6 +192,14 @@ private struct Fixture {
     #expect(try fixture.store.bearer(for: fixture.other) == nil)
 }
 
+@Test func twoSpellingsOfAnOriginShareABearer() throws {
+    let fixture = try Fixture()
+    let typed = try ApiOrigin.parse(text: "HTTPS://NVR.example:443")
+    let plain = try ApiOrigin.parse(text: "https://nvr.example")
+    try fixture.store.save(fixture.bearer, for: typed)
+    #expect(try fixture.store.bearer(for: plain) == fixture.bearer)
+}
+
 @Test func forgettingRemovesTheBearer() throws {
     let fixture = try Fixture()
     try fixture.store.save(fixture.bearer, for: fixture.origin)

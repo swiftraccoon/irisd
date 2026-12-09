@@ -29,6 +29,8 @@ private struct Signal: Sendable, CustomTestStringConvertible {
         Signal(ClientError.Refused(status: 400, message: "m"), .refused("m")),
         Signal(ClientError.Refused(status: 402, message: "m"), .refused("m")),
         Signal(ClientError.Answer(message: "m"), .answer("m")),
+        Signal(ClientError.File(message: "m"), .file("m")),
+        Signal(ClientError.Form(message: "m"), .form("m")),
         Signal(
             URLError(.appTransportSecurityRequiresSecureConnection),
             .transportSecurity(host: "127.0.0.1")),
@@ -112,6 +114,8 @@ private struct Copy: Sendable, CustomTestStringConvertible {
             .answer("m"), "m",
             "The daemon's answer broke the API's rules: check that Iris and irisd come from one "
                 + "release."),
+        Copy(.file("m"), "m", "The download did not arrive whole: start it again."),
+        Copy(.form("m"), "m", "Mend the field the message names."),
     ]
 }
 

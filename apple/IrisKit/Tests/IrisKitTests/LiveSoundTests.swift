@@ -201,10 +201,26 @@ private func configured(
     #expect(sink.taken.map(\.showing) == [.at(runningNs: 7_500_000_000)])
 }
 
-@Test func thePictureOfPairedInputsIsShownOnArrivalBeforeTheirSound() async throws {
+@Test func thePictureOfPairedInputsIsHeldBeforeTheirSound() async throws {
     let sink = FakeSink()
     let inputs = pairedInputs(picture: sink, sound: FakeSoundSink(), now: clock(7_000 * ms))
     _ = try await inputs.picture.take(LiveBytes.hevcInit)
     _ = try await inputs.picture.take(LiveBytes.syncFragment)
+    #expect(sink.taken.map(\.showing) == [.at(runningNs: 7_500_000_000)])
+}
+
+@Test func theViewOfAMainStreamWithoutSoundHoldsItsPicture() async throws {
+    let sink = FakeSink()
+    let picture = pictureInput(of: .main, into: sink, now: clock(7_000 * ms))
+    _ = try await picture.take(LiveBytes.hevcInit)
+    _ = try await picture.take(LiveBytes.syncFragment)
+    #expect(sink.taken.map(\.showing) == [.at(runningNs: 7_500_000_000)])
+}
+
+@Test func aTileOfASubStreamShowsItsPictureOnArrival() async throws {
+    let sink = FakeSink()
+    let picture = pictureInput(of: .sub, into: sink, now: clock(7_000 * ms))
+    _ = try await picture.take(LiveBytes.hevcInit)
+    _ = try await picture.take(LiveBytes.syncFragment)
     #expect(sink.taken.map(\.showing) == [.onArrival])
 }

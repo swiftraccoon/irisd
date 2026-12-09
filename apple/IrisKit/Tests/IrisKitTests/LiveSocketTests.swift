@@ -1,5 +1,6 @@
 import Foundation
 import IrisFFI
+import Synchronization
 import Testing
 
 @testable import IrisKit
@@ -36,6 +37,198 @@ private func refused(_ reply: Reply) async throws -> (LiveReceived, FixtureServe
 /// An error of `domain` with `code`.
 private func error(_ domain: String, _ code: Int) -> NSError {
     NSError(domain: domain, code: code)
+}
+
+/// The value of `call`, or nothing when five seconds pass before it gives one.
+private func bounded<T: Sendable>(_ call: @escaping @Sendable () async -> T) async -> T? {
+    let settled = Mutex(false)
+    return await withTaskGroup(of: Optional<T>.self) { group in
+        group.addTask {
+            await withCheckedContinuation { continuation in
+                let job = Task {
+                    let value = await call()
+                    let first = settled.withLock { held in
+                        defer { held = true }
+                        return !held
+                    }
+                    if first { continuation.resume(returning: value) }
+                }
+                let timer = Task {
+                    try? await Task.sleep(for: .seconds(5))
+                    let first = settled.withLock { held in
+                        defer { held = true }
+                        return !held
+                    }
+                    if first { continuation.resume(returning: nil) }
+                }
+                _ = (job, timer)
+            }
+        }
+        let result = await group.next()
+        group.cancelAll()
+        return result ?? nil
+    }
+}
+
+@Test func aSessionThatHearsNothingAfterItsHandshakeFails() async throws {
+    let fixture = try await LiveFixture([])
+    defer { fixture.stop() }
+    let socket = LiveSockets(silence: .milliseconds(300)).socket(to: fixture.url, bearer: bearer)
+    let begun = ContinuousClock.now
+    let got = await bounded { await socket.receive() }
+    guard let got else {
+        Issue.record("the receive did not end within five seconds")
+        return
+    }
+    #expect(got == .ended(.failed, "nothing arrived for 300 milliseconds"))
+    #expect(ContinuousClock.now - begun >= .milliseconds(300))
+}
+
+@Test func aHandshakeThatIsNeverAnsweredFailsAsSilent() async throws {
+    let server = try await FixtureServer(.silence)
+    defer { server.stop() }
+    let url = "ws://127.0.0.1:\(server.port)/api/streams/cam1/sub/live"
+    let socket = LiveSockets(silence: .milliseconds(300)).socket(to: url, bearer: bearer)
+    let got = await bounded { await socket.receive() }
+    guard let got else {
+        Issue.record("the receive did not end within five seconds")
+        return
+    }
+    #expect(got == .ended(.failed, "nothing arrived for 300 milliseconds"))
+}
+
+@Test func aSessionThatGoesSilentAfterAMessageFails() async throws {
+    let fixture = try await LiveFixture([.binary(3)])
+    defer { fixture.stop() }
+    let socket = LiveSockets(silence: .milliseconds(300)).socket(to: fixture.url, bearer: bearer)
+    let first = await bounded { await socket.receive() }
+    guard let first else {
+        Issue.record("the first receive did not end within five seconds")
+        return
+    }
+    #expect(first == .message(Data(count: 3)))
+    let end = await bounded { await socket.receive() }
+    guard let end else {
+        Issue.record("the receive did not end within five seconds")
+        return
+    }
+    #expect(end == .ended(.failed, "nothing arrived for 300 milliseconds"))
+}
+
+@Test func messagesCloserThanTheLimitKeepASession() async throws {
+    var steps: [LiveStep] = []
+    for _ in 0..<8 {
+        steps.append(.binary(3))
+        steps.append(.wait(.milliseconds(100)))
+    }
+    steps.append(.close(1000))
+    let fixture = try await LiveFixture(steps)
+    defer { fixture.stop() }
+    let socket = LiveSockets(silence: .milliseconds(300)).socket(to: fixture.url, bearer: bearer)
+    let begun = ContinuousClock.now
+    var all: [LiveReceived] = []
+    for _ in 0..<9 {
+        let got = await bounded { await socket.receive() }
+        guard let got else {
+            Issue.record("a receive did not end within five seconds")
+            return
+        }
+        all.append(got)
+    }
+    #expect(all == Array(repeating: .message(Data(count: 3)), count: 8) + [.ended(.closed, nil)])
+    #expect(ContinuousClock.now - begun > .milliseconds(600))
+}
+
+@Test func aSilentSessionGivesItsEndAgain() async throws {
+    let fixture = try await LiveFixture([])
+    defer { fixture.stop() }
+    let socket = LiveSockets(silence: .milliseconds(300)).socket(to: fixture.url, bearer: bearer)
+    let first = await bounded { await socket.receive() }
+    guard let first else {
+        Issue.record("the first receive did not end within five seconds")
+        return
+    }
+    #expect(first == .ended(.failed, "nothing arrived for 300 milliseconds"))
+    let begun = ContinuousClock.now
+    let again = await bounded { await socket.receive() }
+    guard let again else {
+        Issue.record("the later receive did not end within five seconds")
+        return
+    }
+    #expect(again == first)
+    #expect(ContinuousClock.now - begun < .milliseconds(100))
+}
+
+@Test func aSilentSessionIsClosedToTheDaemon() async throws {
+    let fixture = try await LiveFixture([])
+    defer { fixture.stop() }
+    let socket = LiveSockets(silence: .milliseconds(300)).socket(to: fixture.url, bearer: bearer)
+    let end = await bounded { await socket.receive() }
+    guard let end else {
+        Issue.record("the receive did not end within five seconds")
+        return
+    }
+    #expect(end == .ended(.failed, "nothing arrived for 300 milliseconds"))
+    for _ in 0..<100 where fixture.endedByPeer == 0 {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(fixture.endedByPeer == 1)
+}
+
+@Test func closingASessionBeforeItsLimitEndsItAsClosed() async throws {
+    let fixture = try await LiveFixture([])
+    defer { fixture.stop() }
+    let socket = LiveSockets(silence: .seconds(2)).socket(to: fixture.url, bearer: bearer)
+    let begun = ContinuousClock.now
+    let waiting = Task { await socket.receive() }
+    try await Task.sleep(for: .milliseconds(200))
+    socket.close()
+    let end = await bounded { await waiting.value }
+    guard let end else {
+        Issue.record("the waiting receive did not end within five seconds")
+        return
+    }
+    #expect(end == .ended(.closed, nil))
+    #expect(ContinuousClock.now - begun < .seconds(1))
+}
+
+@Test func aCancelledTaskDoesNotEndASessionAsSilent() async throws {
+    let fixture = try await LiveFixture([])
+    defer { fixture.stop() }
+    let socket = LiveSockets(silence: .milliseconds(600)).socket(to: fixture.url, bearer: bearer)
+    let returned = Mutex(false)
+    let waiting = Task {
+        let end = await socket.receive()
+        returned.withLock { $0 = true }
+        return end
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    waiting.cancel()
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(!returned.withLock { $0 })
+    socket.close()
+    let end = await bounded { await waiting.value }
+    guard let end else {
+        Issue.record("the waiting receive did not end within five seconds")
+        return
+    }
+    #expect(end == .ended(.closed, nil))
+}
+
+@Test func theLimitOfSilenceIsThatOfTheBinding() {
+    #expect(LiveSockets().silence == .seconds(10))
+}
+
+@Test func theTextOfSilenceNamesWholeSeconds() {
+    #expect(silenceText(.seconds(10)) == "nothing arrived for 10 seconds")
+}
+
+@Test func theTextOfSilenceNamesOneSecond() {
+    #expect(silenceText(.seconds(1)) == "nothing arrived for 1 second")
+}
+
+@Test func theTextOfSilenceNamesMilliseconds() {
+    #expect(silenceText(.milliseconds(300)) == "nothing arrived for 300 milliseconds")
 }
 
 @Test func aMessageLongerThanTheLimitEndsASessionAsOversized() {
@@ -170,10 +363,15 @@ private func error(_ domain: String, _ code: Int) -> NSError {
     let fixture = try await LiveFixture([])
     defer { fixture.stop() }
     let socket = LiveSockets().socket(to: fixture.url, bearer: bearer)
-    async let waiting = socket.receive()
+    let waiting = Task { await socket.receive() }
     try await Task.sleep(for: .milliseconds(200))
     socket.close()
-    #expect(await waiting == .ended(.closed, nil))
+    let end = await bounded { await waiting.value }
+    guard let end else {
+        Issue.record("the waiting receive did not end within five seconds")
+        return
+    }
+    #expect(end == .ended(.closed, nil))
 }
 
 @Test func aDaemonThatDoesNotListenFailsTheSessionWithATextThatHoldsNoAddress() async {
@@ -212,8 +410,69 @@ private func error(_ domain: String, _ code: Int) -> NSError {
     defer { server.stop() }
     let url = "ws://127.0.0.1:\(server.port)/api/streams/cam1/sub/live"
     let socket = LiveSockets().socket(to: url, bearer: bearer)
-    async let waiting = socket.receive()
+    let waiting = Task { await socket.receive() }
     try await Task.sleep(for: .milliseconds(200))
     socket.close()
-    #expect(await waiting == .ended(.closed, nil))
+    let end = await bounded { await waiting.value }
+    guard let end else {
+        Issue.record("the waiting receive did not end within five seconds")
+        return
+    }
+    #expect(end == .ended(.closed, nil))
+}
+
+@Test func aSessionClosedBeforeItConnectsGivesClosed() async throws {
+    let fixture = try await LiveFixture([])
+    defer { fixture.stop() }
+    let socket = LiveSockets().socket(to: fixture.url, bearer: bearer)
+    socket.close()
+    let got = await bounded { await socket.receive() }
+    guard let got else {
+        Issue.record("the receive did not end within five seconds")
+        return
+    }
+    #expect(got == .ended(.closed, nil))
+    #expect(fixture.authorizations.isEmpty)
+}
+
+@Test func aSessionClosedAfterAMessageGivesClosedAtEveryCall() async throws {
+    let fixture = try await LiveFixture([.binary(3)])
+    defer { fixture.stop() }
+    let socket = LiveSockets().socket(to: fixture.url, bearer: bearer)
+    let first = await bounded { await socket.receive() }
+    guard let first else {
+        Issue.record("the receive did not end within five seconds")
+        return
+    }
+    #expect(first == .message(Data(count: 3)))
+    socket.close()
+    for _ in 0..<2 {
+        let end = await bounded { await socket.receive() }
+        guard let end else {
+            Issue.record("the receive did not end within five seconds")
+            return
+        }
+        #expect(end == .ended(.closed, nil))
+    }
+}
+
+@Test func aSessionClosedWhileItWaitsGivesClosedAgain() async throws {
+    let fixture = try await LiveFixture([])
+    defer { fixture.stop() }
+    let socket = LiveSockets().socket(to: fixture.url, bearer: bearer)
+    let waiting = Task { await socket.receive() }
+    try await Task.sleep(for: .milliseconds(200))
+    socket.close()
+    let first = await bounded { await waiting.value }
+    guard let first else {
+        Issue.record("the waiting receive did not end within five seconds")
+        return
+    }
+    #expect(first == .ended(.closed, nil))
+    let again = await bounded { await socket.receive() }
+    guard let again else {
+        Issue.record("the later receive did not end within five seconds")
+        return
+    }
+    #expect(again == .ended(.closed, nil))
 }

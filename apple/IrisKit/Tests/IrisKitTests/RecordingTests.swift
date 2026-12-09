@@ -13,12 +13,15 @@ private enum Answered: Sendable {
     case failure(URLError.Code)
 }
 
-/// A fetcher that answers each request by the path of its URL, and records each request.
+/// A fetcher that answers each request by the whole URL text when a reply is scripted for it,
+/// by the path otherwise, and by no event for a page of the events after a cursor. It records
+/// each request.
 private final class ScriptedDaemon: Fetching {
     struct Sent: Equatable, Sendable {
         let path: String
         let query: String
         let token: String
+        var body: Data?
     }
 
     private let replies: [String: Answered]
@@ -35,12 +38,28 @@ private final class ScriptedDaemon: Fetching {
         self.replies = replies
     }
 
+    /// The reply to the request of `path` with `query`.
+    private func reply(path: String, query: String) -> Answered {
+        let text = query.isEmpty ? path : path + "?" + query
+        if let reply = replies[text] {
+            return reply
+        }
+        if path == eventsPath && query.contains("after_us=") {
+            return .answer(200, json, "[]")
+        }
+        return replies[path] ?? .answer(404, "application/json", #"{"error":"none"}"#)
+    }
+
     func send(_ request: HttpRequest, bearer: Bearer) async throws -> Received {
         let url = try #require(URLComponents(string: request.url()))
+        let query = url.query ?? ""
         sent.withLock {
-            $0.append(Sent(path: url.path, query: url.query ?? "", token: bearer.token))
+            $0.append(
+                Sent(
+                    path: url.path, query: query, token: bearer.token,
+                    body: request.body()))
         }
-        let reply = replies[url.path] ?? .answer(404, "application/json", #"{"error":"none"}"#)
+        let reply = reply(path: url.path, query: query)
         switch reply {
         case .answer(let status, let type, let body):
             let head = AnswerHead(status: status, contentType: type, finalUrl: request.url())
@@ -66,6 +85,10 @@ private let motions = """
      {"id":8,"kind":"motion","nvr_time":11000000,"retain_until_us":null}]
     """
 
+/// The query of the page after the motions at 5 s and 11 s.
+private let afterMotions =
+    "camera=cam1&from=0&to=60000000&limit=2000&after_us=11000000&after_id=8"
+
 /// Two seconds recorded from 10 s and one second from 30 s, with the media under `path`.
 private func playlist(_ path: String) -> String {
     """
@@ -84,8 +107,12 @@ private func playlist(_ path: String) -> String {
 /// A recording of the first hour of time for the tests of playback. It holds two seconds
 /// recorded from 10 s and one from 30 s, with its sound, and a motion at 5 s and at 11 s.
 /// With `nothing`, it is a recording of an hour in which nothing was recorded.
-func sampleRecording(nothing: Bool = false) async throws -> Recording {
-    let replies = nothing ? recorded(with: segmentsPath, .answer(200, json, "[]")) : recorded
+/// With `whole`, the daemon says that the stream recorded the whole hour.
+func sampleRecording(nothing: Bool = false, whole: Bool = false) async throws -> Recording {
+    let hour = #"[{"wall_start_us":0,"wall_end_us":3600000000,"sealed":true}]"#
+    let spans = nothing ? "[]" : hour
+    let replies =
+        nothing || whole ? recorded(with: segmentsPath, .answer(200, json, spans)) : recorded
     let loader = RecordingLoader(
         origin: try ApiOrigin.parse(text: "https://nvr.example:8443"),
         bearer: try #require(Bearer("sentinel-token")), fetcher: ScriptedDaemon(replies))
@@ -105,15 +132,19 @@ private let recorded: [String: Answered] = [
 private let front = Camera(id: "cam1", name: "Front", provisioned: false, hasAudio: true)
 private let silent = Camera(id: "cam1", name: "Yard", provisioned: false, hasAudio: false)
 
+/// The loader over `daemon`, with the origin and bearer of the tests.
+private func loader(_ daemon: ScriptedDaemon) throws -> RecordingLoader {
+    RecordingLoader(
+        origin: try ApiOrigin.parse(text: "https://nvr.example:8443"),
+        bearer: try #require(Bearer("sentinel-token")), fetcher: daemon)
+}
+
 /// What `daemon` gives for the first minute of the stream `kind` of `camera`.
 private func load(
     _ daemon: ScriptedDaemon, camera: Camera = front, kind: StreamKind = .main
 ) async throws -> Result<Recording, Refusal> {
-    let loader = RecordingLoader(
-        origin: try ApiOrigin.parse(text: "https://nvr.example:8443"),
-        bearer: try #require(Bearer("sentinel-token")), fetcher: daemon)
     let window = try TimeWindow(fromUs: 0, toUs: 60_000_000)
-    return await loader.load(camera: camera, kind: kind, window: window)
+    return try await loader(daemon).load(camera: camera, kind: kind, window: window)
 }
 
 /// Why `result` is no recording, or nothing when it is one.
@@ -129,20 +160,50 @@ private func recorded(with path: String, _ reply: Answered) -> [String: Answered
 @Test func aWindowIsAskedForItsSegmentsItsEventsThenItsPlaylists() async throws {
     let daemon = ScriptedDaemon(recorded)
     _ = try await load(daemon)
-    #expect(daemon.paths == [segmentsPath, eventsPath, videoPath, audioPath])
+    #expect(daemon.paths == [segmentsPath, eventsPath, eventsPath, videoPath, audioPath])
 }
 
 @Test func eachRequestOfAWindowCarriesTheBearer() async throws {
     let daemon = ScriptedDaemon(recorded)
     _ = try await load(daemon)
-    #expect(daemon.requests.map(\.token) == Array(repeating: "sentinel-token", count: 4))
+    #expect(daemon.requests.map(\.token) == Array(repeating: "sentinel-token", count: 5))
 }
 
-@Test func theEventsAreAskedForTheWindowUpToTwoThousand() async throws {
+@Test func theEventsAreAskedPageAfterPage() async throws {
     let daemon = ScriptedDaemon(recorded)
     _ = try await load(daemon)
-    let events = daemon.requests.dropFirst().first
-    #expect(events?.query == "camera=cam1&from=0&to=60000000&limit=2000")
+    let queries = daemon.requests.filter { $0.path == eventsPath }.map(\.query)
+    #expect(
+        queries == [
+            "camera=cam1&from=0&to=60000000&limit=2000",
+            "camera=cam1&from=0&to=60000000&limit=2000&after_us=11000000&after_id=8",
+        ])
+}
+
+@Test func theEventsOfAWindowAreJoinedFromItsPages() async throws {
+    let later = #"[{"id":9,"kind":"motion","nvr_time":20000000,"retain_until_us":null}]"#
+    let replies = recorded(with: eventsPath + "?" + afterMotions, .answer(200, json, later))
+    let daemon = ScriptedDaemon(replies)
+    let recording = try await load(daemon).get()
+    #expect(recording.events.map(\.id) == [7, 8, 9])
+    #expect(daemon.requests.filter { $0.path == eventsPath }.count == 3)
+}
+
+@Test func aRefusalOfALaterPageIsTheRefusalOfTheWindow() async throws {
+    let replies = recorded(with: eventsPath + "?" + afterMotions, .answer(500, json, "{}"))
+    let daemon = ScriptedDaemon(replies)
+    guard case .failure(.refused) = try await load(daemon) else {
+        Issue.record("the load passed a refusal of a later page")
+        return
+    }
+    #expect(daemon.paths == [segmentsPath, eventsPath, eventsPath])
+}
+
+@Test func aPageThatRepeatsIsTheRefusalOfTheWindow() async throws {
+    let replies = recorded(with: eventsPath + "?" + afterMotions, .answer(200, json, motions))
+    let daemon = ScriptedDaemon(replies)
+    let result = try await load(daemon)
+    #expect(refusal(of: result) == .answer("events are out of order in response"))
 }
 
 @Test func aRecordingHoldsWhatTheStreamRecorded() async throws {
@@ -208,7 +269,7 @@ private func recorded(with path: String, _ reply: Answered) -> [String: Answered
 @Test func aWindowWithNothingRecordedIsAskedForNoPlaylist() async throws {
     let daemon = ScriptedDaemon(recorded(with: segmentsPath, .answer(200, json, "[]")))
     _ = try await load(daemon)
-    #expect(daemon.paths == [segmentsPath, eventsPath])
+    #expect(daemon.paths == [segmentsPath, eventsPath, eventsPath])
 }
 
 @Test func aWindowWithNothingRecordedStillMarksItsEvents() async throws {
@@ -239,6 +300,28 @@ private func recorded(with path: String, _ reply: Answered) -> [String: Answered
     }
 }
 
+/// The loader of the first minute gives the events of `cam1` page after page: the motions at
+/// 5 s and 11 s, from two requests for the events path and nothing else.
+@Test func theLoaderGivesTheEventsOfAWindowPageAfterPage() async throws {
+    let daemon = ScriptedDaemon(recorded)
+    let window = try TimeWindow(fromUs: 0, toUs: 60_000_000)
+    let events = try await loader(daemon).events(of: "cam1", in: window)
+    #expect(events.map(\.id) == [7, 8])
+    #expect(daemon.paths == [eventsPath, eventsPath])
+}
+
+/// A page of the events of a window answered with 500 throws the refusal of the page.
+@Test func aRefusedPageThrowsFromTheEventsOfAWindow() async throws {
+    let daemon = ScriptedDaemon(recorded(with: eventsPath, .answer(500, json, "{}")))
+    let window = try TimeWindow(fromUs: 0, toUs: 60_000_000)
+    await #expect(
+        throws: ClientError.Refused(
+            status: 500, message: "listing the events failed with 500 Internal Server Error")
+    ) {
+        _ = try await loader(daemon).events(of: "cam1", in: window)
+    }
+}
+
 @Test func aRefusalOfThePlaylistIsTheRefusalOfTheWindow() async throws {
     let daemon = ScriptedDaemon(recorded(with: videoPath, .answer(500, json, "{}")))
     guard case .failure(.refused) = try await load(daemon) else {
@@ -251,4 +334,91 @@ private func recorded(with path: String, _ reply: Answered) -> [String: Answered
     let daemon = ScriptedDaemon(recorded(with: segmentsPath, .failure(.timedOut)))
     let silent = Refusal.notAnswering(origin: "https://nvr.example:8443/")
     #expect(refusal(of: try await load(daemon)) == silent)
+}
+
+/// The path that the motion at 11 s is kept or released at.
+private let retainPath = "/api/events/8/retain"
+
+/// The motion at 11 s as the daemon lists it, kept until `until`.
+private func motion(keptUntil until: String) -> String {
+    #"{"id":8,"kind":"motion","nvr_time":11000000,"retain_until_us":\#(until)}"#
+}
+
+/// The recording of the first minute, and what a loader over `daemon` gives when the motion
+/// at 11 s is kept until `until`.
+private func kept(
+    _ daemon: ScriptedDaemon, until: Int64? = 90_000_000
+) async throws -> (before: Recording, after: Result<Recording, Refusal>) {
+    let loader = RecordingLoader(
+        origin: try ApiOrigin.parse(text: "https://nvr.example:8443"),
+        bearer: try #require(Bearer("sentinel-token")), fetcher: daemon)
+    let window = try TimeWindow(fromUs: 0, toUs: 60_000_000)
+    let before = try await loader.load(camera: front, kind: .main, window: window).get()
+    let event = try #require(before.events.last)
+    return (before, await loader.keep(event, until: until, in: before))
+}
+
+@Test func keepingAnEventGivesTheRecordingWithTheEventAsTheDaemonAnswersIt() async throws {
+    let answer = Answered.answer(200, json, motion(keptUntil: "90000000"))
+    let after = try await kept(ScriptedDaemon(recorded(with: retainPath, answer))).after.get()
+    #expect(after.events.map(\.retainUntil) == [nil, 90_000_000])
+    #expect(after.timeline.events() == after.events)
+}
+
+@Test func keepingAnEventAsksAtThePathOfTheEventWithTheBearer() async throws {
+    let answer = Answered.answer(200, json, motion(keptUntil: "90000000"))
+    let daemon = ScriptedDaemon(recorded(with: retainPath, answer))
+    _ = try await kept(daemon)
+    #expect(daemon.requests.last?.path == retainPath)
+    #expect(daemon.requests.last?.token == "sentinel-token")
+}
+
+@Test func keepingAnEventSendsTheTimeItIsKeptUntil() async throws {
+    let answer = Answered.answer(200, json, motion(keptUntil: "90000000"))
+    let daemon = ScriptedDaemon(recorded(with: retainPath, answer))
+    _ = try await kept(daemon)
+    #expect(daemon.requests.last?.body == Data(#"{"until":"90000000"}"#.utf8))
+}
+
+@Test func releasingAnEventSendsNoTime() async throws {
+    let answer = Answered.answer(200, json, motion(keptUntil: "null"))
+    let daemon = ScriptedDaemon(recorded(with: retainPath, answer))
+    let after = try await kept(daemon, until: nil).after.get()
+    #expect(daemon.requests.last?.body == Data(#"{"until":null}"#.utf8))
+    #expect(after.events.map(\.retainUntil) == [nil, nil])
+}
+
+@Test func keepingAnEventLeavesTheRestOfTheRecording() async throws {
+    let answer = Answered.answer(200, json, motion(keptUntil: "90000000"))
+    let (before, result) = try await kept(ScriptedDaemon(recorded(with: retainPath, answer)))
+    let after = try result.get()
+    #expect(after.segments == before.segments && after.selection === before.selection)
+    #expect(after.window.fromUs() == 0 && after.window.toUs() == 60_000_000)
+    #expect(after.timeline.playlistOffsetUs(time: 11_000_000) == 1_000_000)
+}
+
+@Test func keepingAnEventLeavesTheRecordingItWasAskedOf() async throws {
+    let answer = Answered.answer(200, json, motion(keptUntil: "90000000"))
+    let before = try await kept(ScriptedDaemon(recorded(with: retainPath, answer))).before
+    #expect(before.events.map(\.retainUntil) == [nil, nil])
+}
+
+@Test func aKeepThatTheDaemonRefusesIsARefusal() async throws {
+    let refused = Answered.answer(404, json, #"{"error":"not found"}"#)
+    let after = try await kept(ScriptedDaemon(recorded(with: retainPath, refused))).after
+    let text = "retaining the event failed with 404 Not Found: not found"
+    #expect(refusal(of: after) == .refused(text))
+}
+
+@Test func aKeepAnsweredWithAnotherEventIsARefusal() async throws {
+    let other = #"{"id":7,"kind":"motion","nvr_time":5000000,"retain_until_us":90000000}"#
+    let daemon = ScriptedDaemon(recorded(with: retainPath, .answer(200, json, other)))
+    let after = try await kept(daemon).after
+    #expect(refusal(of: after) == .answer("retain response changed the event id"))
+}
+
+@Test func aKeepThatIsNotAnsweredIsARefusal() async throws {
+    let daemon = ScriptedDaemon(recorded(with: retainPath, .failure(.timedOut)))
+    let after = try await kept(daemon).after
+    #expect(refusal(of: after) == .notAnswering(origin: "https://nvr.example:8443/"))
 }

@@ -8,9 +8,11 @@ import Observation
 /// - A tile runs while it is on screen, up to `cap` tiles in the order of the camera list.
 /// - A focused camera runs alone: the tiles of the grid stop until the focus is left. Its
 ///   sound, when it is on, runs with it, and is turned off as the focus is left.
-/// - Nothing runs while the scene of the app is in the background.
-/// - While the recordings of a camera are open, no live view runs. Their playback is
-///   paused as the scene goes to the background, and closed with the grid.
+/// - Nothing runs while the scene of the app is in the background, except a focused view
+///   whose picture floats, which is still seen.
+/// - While the recordings of a camera are open, no live view runs. Their playback is paused
+///   as the scene goes to the background, unless its picture floats, and as a picture that
+///   floats comes back while the scene is there. It is closed with the grid.
 /// - A grid that was closed runs nothing again.
 @MainActor @Observable
 public final class LiveGrid {
@@ -54,14 +56,17 @@ public final class LiveGrid {
         guard !closed, let tile = tiles.first(where: { $0.id == id }) else {
             return
         }
+        playback?.pictureInPicture.onChange = nil
         playback?.close()
         playback = recordings(tile.camera)
+        playback?.pictureInPicture.onChange = { [weak self] in self?.pauseUnseenPlayback() }
         apply()
     }
 
     /// Leaves the recordings: their playback closes, and the live views that were shown
     /// run again.
     public func leaveRecordings() {
+        playback?.pictureInPicture.onChange = nil
         playback?.close()
         playback = nil
         apply()
@@ -86,12 +91,25 @@ public final class LiveGrid {
                 tile.view.stop()
             }
         }
-        if active, playback == nil {
+        // A focused view whose picture floats is still seen, though the scene is not.
+        let floats = focused?.pictureInPicture.isActive ?? false
+        if playback == nil, active || floats {
             focused?.view.start()
             focused?.sound?.resume()
         } else {
             focused?.view.stop()
             focused?.sound?.suspend()
+            if playback != nil {
+                focused?.pictureInPicture.stop()
+            }
+        }
+    }
+
+    /// Pauses playback that nobody sees: the scene is in the background and its picture does
+    /// not float.
+    private func pauseUnseenPlayback() {
+        if !active, playback?.pictureInPicture.isActive != true {
+            playback?.pause()
         }
     }
 
@@ -99,6 +117,8 @@ public final class LiveGrid {
     private func leave() {
         focused?.view.stop()
         focused?.sound?.turnOff()
+        focused?.pictureInPicture.onChange = nil
+        focused?.pictureInPicture.close()
         focused = nil
     }
 
@@ -129,6 +149,9 @@ public final class LiveGrid {
         }
         leave()
         focused = make(tile.camera, .main)
+        // The grid applies its rule again when the picture floats or comes back.
+        focused?.pictureInPicture.onChange = { [weak self] in self?.apply() }
+        focused?.pictureInPicture.open()
         apply()
     }
 
@@ -142,6 +165,7 @@ public final class LiveGrid {
     /// connection closes its grid when it leaves the camera list.
     public func close() {
         closed = true
+        playback?.pictureInPicture.onChange = nil
         playback?.close()
         playback = nil
         unfocus()
@@ -166,7 +190,8 @@ public final class LiveGrid {
             active = true
         case .background:
             active = false
-            playback?.pause()
+            // Playback whose picture floats is still seen, and plays on.
+            pauseUnseenPlayback()
         case .inactive:
             return
         }

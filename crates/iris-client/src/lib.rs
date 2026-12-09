@@ -19,7 +19,11 @@
 //!   and back, finds the event nearest a time, and places times on a bar.
 //! - [`playback`] holds a recorded window's playlists as one selection, names
 //!   the bodies its player is handed, and gives the times of its thumbnails
-//!   and the name of its export.
+//!   and the range and the name of its export.
+//! - [`export_file`] says whether a file a viewer downloaded is the whole
+//!   export, from the scan of the file.
+//! - [`forms`] turns the forms that add a camera, as a person typed them,
+//!   into the requests they make, or names the first problem with them.
 //! - [`live`] reads the framing of a live feed's messages and the media time
 //!   a live fragment starts with. It reads each message into a decoder
 //!   configuration or one sample placed in the message, decides when the feed
@@ -52,6 +56,8 @@
 //! ```
 
 pub mod api;
+pub mod export_file;
+pub mod forms;
 pub mod live;
 pub mod origin;
 pub mod playback;

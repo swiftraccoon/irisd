@@ -12,6 +12,8 @@ enum LiveStep: Sendable {
     case close(UInt16)
     /// Drops the connection.
     case drop
+    /// Waits for `duration` before the next step.
+    case wait(Duration)
 }
 
 /// What the sessions of a live fixture share: the handshakes it saw and the sessions that the
@@ -124,6 +126,11 @@ final class LiveFixture: Sendable {
                 completion: .contentProcessed { _ in then() })
         case .drop:
             connection.cancel()
+        case .wait(let duration):
+            Task {
+                try? await Task.sleep(for: duration)
+                then()
+            }
         }
     }
 

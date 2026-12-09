@@ -41,7 +41,10 @@ pub struct SpanExtent {
 /// # Example
 ///
 /// ```
-/// use iris_ffi::{ClientError, Segment, Timeline, TimeWindow};
+/// use iris_ffi::{
+///     ClientError, EventId, EventKind, EventRecord, Segment, TimeWindow,
+///     Timeline,
+/// };
 /// use iris_core::time::WallUs;
 ///
 /// // A minute in which nothing plays, with one span recorded from 10 s.
@@ -55,8 +58,22 @@ pub struct SpanExtent {
 /// // On a bar 600 wide the span lies from 100 to 120.
 /// let extents = timeline.span_extents(600.0);
 /// assert_eq!((extents[0].start_x, extents[0].end_x), (100.0, 120.0));
+/// // A range marked from 15 s to 45 s lies from 150 to 450.
+/// let (from, to) = (WallUs::new(15_000_000), WallUs::new(45_000_000));
+/// let marked = timeline.extent(from, to, 600.0);
+/// assert_eq!((marked.start_x, marked.end_x), (150.0, 450.0));
 /// // A touch at the middle of the bar is the middle of the window.
 /// assert_eq!(timeline.time_at_x(300.0, 600.0), WallUs::new(30_000_000));
+/// // The timeline was made with no event, and an event it does not hold
+/// // changes nothing.
+/// assert!(timeline.events().is_empty());
+/// let motion = EventRecord {
+///     id: EventId::try_new(7).map_err(ClientError::from)?,
+///     kind: EventKind::Named("motion".to_owned()),
+///     nvr_time: WallUs::new(5_000_000),
+///     retain_until: None,
+/// };
+/// assert!(timeline.replacing(motion)?.events().is_empty());
 /// # Ok::<(), ClientError>(())
 /// ```
 #[derive(Debug, Object)]
@@ -133,7 +150,7 @@ impl Timeline {
     ///
     /// # Example
     ///
-    /// The example on [`ApiOrigin::check_events`](crate::ApiOrigin) checks a
+    /// The example on [`ApiOrigin::event_pages`](crate::ApiOrigin) reads a
     /// motion at 5 s. A timeline with that event finds it from 5.4 s within
     /// a second, and finds none from 7 s.
     #[must_use]
@@ -164,6 +181,16 @@ impl Timeline {
         self.0.time_at_x(x, width)
     }
 
+    /// The extent on a bar `width` wide of the range from `from` to `to`, as
+    /// [`span_extent`](TimelineModel::span_extent) of `iris-client` places
+    /// it: the part of the range that lies inside the window. A viewer draws
+    /// the range between two export marks with it. The example on
+    /// [`Timeline`] places one.
+    #[must_use]
+    pub fn extent(&self, from: WallUs, to: WallUs, width: f64) -> SpanExtent {
+        self.0.span_extent(from, to, width)
+    }
+
     /// The extent of each recorded span on a bar `width` wide, in the order
     /// of the spans the timeline was made with, as
     /// [`span_extent`](TimelineModel::span_extent) of `iris-client` places
@@ -186,6 +213,29 @@ impl Timeline {
     pub fn event_xs(&self, width: f64) -> Vec<f64> {
         let place = |event: &EventRecord| self.0.time_to_x(event.nvr_time, width);
         self.0.events.iter().map(place).collect()
+    }
+
+    /// The events of the timeline, in the order it was made with. The example
+    /// on [`Timeline`] counts them.
+    #[must_use]
+    pub fn events(&self) -> Vec<EventRecord> {
+        self.0.events.clone()
+    }
+
+    /// The timeline with `event` in place of the event with its id, as
+    /// [`replace_event`](TimelineModel::replace_event) of `iris-client` puts
+    /// it: what the API answers when an event is kept or released. A timeline
+    /// without that event is given back as it is. The example on [`Timeline`]
+    /// replaces none of an empty timeline.
+    ///
+    /// # Errors
+    ///
+    /// The function refuses nothing. An event whose id is none fails its
+    /// lift, which UniFFI returns as the error of this call.
+    pub fn replacing(&self, event: EventRecord) -> Result<Arc<Self>, ClientError> {
+        let mut model = self.0.clone();
+        model.replace_event(event);
+        Ok(Arc::new(Self(model)))
     }
 
     /// The x coordinates of the ticks on a bar `width` wide, in order, as
@@ -334,6 +384,68 @@ mod tests {
             .map(|extent| (extent.start_x.round() as i64, extent.end_x.round() as i64))
             .collect();
         assert_eq!(ends, [(100, 120), (300, 310)]);
+    }
+
+    /// The motion `id` at `seconds`, kept until two minutes.
+    fn kept(id: i64, seconds: i64) -> EventRecord {
+        EventRecord {
+            retain_until: Some(WallUs::new(120_000_000)),
+            ..motion(id, seconds)
+        }
+    }
+
+    #[test]
+    fn a_timeline_gives_its_events_in_their_order() {
+        assert_eq!(timeline().events(), [motion(7, 5), motion(8, 31)]);
+    }
+
+    #[test]
+    fn an_event_takes_the_place_of_the_one_with_its_id() {
+        let replaced = timeline().replacing(kept(8, 31)).expect("a timeline");
+        assert_eq!(replaced.events(), [motion(7, 5), kept(8, 31)]);
+    }
+
+    #[test]
+    fn replacing_an_event_leaves_the_timeline_it_was_asked_of() {
+        let before = timeline();
+        let _ = before.replacing(kept(8, 31)).expect("a timeline");
+        assert_eq!(before.events(), [motion(7, 5), motion(8, 31)]);
+    }
+
+    #[test]
+    fn an_event_that_the_timeline_does_not_hold_changes_nothing() {
+        let same = timeline().replacing(kept(9, 31)).expect("a timeline");
+        assert_eq!(same.events(), [motion(7, 5), motion(8, 31)]);
+    }
+
+    #[test]
+    fn a_timeline_with_an_event_replaced_maps_as_before() {
+        let replaced = timeline().replacing(kept(8, 31)).expect("a timeline");
+        assert_eq!(
+            replaced.playlist_offset_us(WallUs::new(11_000_000)),
+            timeline().playlist_offset_us(WallUs::new(11_000_000))
+        );
+        assert_eq!(replaced.event_xs(600.0).len(), 2);
+    }
+
+    #[test]
+    fn a_range_inside_the_window_has_its_extent_on_the_bar() {
+        let (from, to) = (WallUs::new(15_000_000), WallUs::new(45_000_000));
+        let extent = timeline().extent(from, to, 600.0);
+        assert!(
+            (extent.start_x - 150.0).abs() < 1e-9 && (extent.end_x - 450.0).abs() < 1e-9,
+            "{extent:?}"
+        );
+    }
+
+    #[test]
+    fn a_range_that_passes_the_window_ends_at_its_edges() {
+        let (from, to) = (WallUs::new(-5_000_000), WallUs::new(90_000_000));
+        let extent = timeline().extent(from, to, 600.0);
+        assert!(
+            extent.start_x.abs() < 1e-9 && (extent.end_x - 600.0).abs() < 1e-9,
+            "{extent:?}"
+        );
     }
 
     #[test]

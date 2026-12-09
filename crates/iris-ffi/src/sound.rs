@@ -16,7 +16,8 @@ use uniffi::Object;
 pub enum Medium {
     /// The picture of the camera.
     Video,
-    /// The sound of the camera, whose first fragment engages the clock.
+    /// The sound of the camera, whose first fragment engages a clock that does
+    /// not hold the picture.
     Audio,
 }
 
@@ -29,7 +30,8 @@ pub enum Engagement {
     /// moves its offsets.
     Unchanged,
     /// The first fragment of the sound: the mapping comes into force with
-    /// this placement, and the picture is held from here on.
+    /// this placement, and the picture is held from here on. In a clock
+    /// that holds the picture it is the first fragment of either feed.
     Engaged,
 }
 
@@ -55,7 +57,8 @@ pub struct Placement {
 /// the [`SoundClock`](sound_clock::SoundClock) of `iris-client` behind a
 /// lock, since an object of UniFFI is shared. Both feeds are held half a
 /// second after their least-delay arrival, from the first fragment of the
-/// sound on. A viewer hands it each fragment of either feed and puts in
+/// sound on, or from the first fragment of either feed in a clock that holds
+/// the picture. A viewer hands it each fragment of either feed and puts in
 /// force each [`Placement`] it returns.
 ///
 /// # Example
@@ -102,15 +105,45 @@ impl SoundClock {
         Arc::new(Self(Mutex::new(sound_clock::SoundClock::new())))
     }
 
+    /// A clock that has placed nothing and holds the picture from the first
+    /// fragment of the picture, with sound or without. It is the clock of a
+    /// view that shows one camera alone, as
+    /// [`holding_picture`](sound_clock::SoundClock::holding_picture) of
+    /// `iris-client` makes one.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use iris_ffi::{Engagement, Medium, Placement, SoundClock};
+    ///
+    /// let clock = SoundClock::holding_picture();
+    /// // The first fragment of the picture arrives at 7 s and is placed
+    /// // half a second after its arrival.
+    /// assert_eq!(
+    ///     clock.fragment(Medium::Video, 100 * 90_000, 7_000_000_000),
+    ///     Some(Placement {
+    ///         video_offset_ns: Some(7_500_000_000),
+    ///         audio_offset_ns: None,
+    ///         engaged: Engagement::Engaged,
+    ///     })
+    /// );
+    /// ```
+    #[must_use]
+    #[uniffi::constructor]
+    pub fn holding_picture() -> Arc<Self> {
+        Arc::new(Self(Mutex::new(sound_clock::SoundClock::holding_picture())))
+    }
+
     /// Notes a fragment of `feed` whose media time is `media_ticks`, in ticks
     /// of [`media_timescale`](crate::media_timescale), received
     /// at the running time `running_ns` in nanoseconds, as
     /// [`fragment`](sound_clock::SoundClock::fragment) of `iris-client` does.
     /// It returns the offsets to put in force, or nothing when the mapping
-    /// stays as it is, and nothing before the first fragment of the sound. A
-    /// media time below zero, and a time whose nanoseconds pass `i64::MAX`,
-    /// give nothing and leave the clock as it was. The example on
-    /// [`SoundClock`] notes three fragments.
+    /// stays as it is, and nothing before the fragment that engages the clock.
+    /// That fragment is the sound's first, or the first of either feed in a
+    /// clock that holds the picture. A media time below zero, and a time whose
+    /// nanoseconds pass `i64::MAX`, give nothing and leave the clock as it was.
+    /// The example on [`SoundClock`] notes three fragments.
     #[must_use]
     pub fn fragment(&self, feed: Medium, media_ticks: i64, running_ns: u64) -> Option<Placement> {
         self.0
@@ -155,6 +188,19 @@ mod tests {
         let _ = clock.fragment(Medium::Video, ticks(100), 7_000 * MS);
         let _ = clock.fragment(Medium::Audio, ticks(250), 7_040 * MS);
         clock
+    }
+
+    #[test]
+    fn a_clock_that_holds_the_picture_places_it_alone() {
+        let clock = SoundClock::holding_picture();
+        assert_eq!(
+            clock.fragment(Medium::Video, ticks(100), 7_000 * MS),
+            Some(Placement {
+                video_offset_ns: Some(7_500_000_000),
+                audio_offset_ns: None,
+                engaged: Engagement::Engaged,
+            })
+        );
     }
 
     #[test]

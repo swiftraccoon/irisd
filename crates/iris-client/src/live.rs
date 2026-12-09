@@ -38,10 +38,12 @@
 //! ([`SessionEnd`]) and does what it answers ([`Next`]). It connects again
 //! after 2 s, or after a pause that doubles from 2 s to 60 s while the
 //! stream's frames exceed the ceiling. It does not connect again to an audio
-//! feed the daemon answers with 404. A [`FeedEvent`] tells the view what to
-//! show. A [`LiveBudget`] bounds the payload bytes alive in a viewer at once,
-//! across all its sinks, and each [`Reservation`] returns its bytes when
-//! dropped.
+//! feed the daemon answers with 404. A session in which nothing arrives for
+//! [`LIVE_SILENCE`], 10 s, has failed: the limit covers the answer to the
+//! handshake, the first message, and every wait for the next message. A
+//! [`FeedEvent`] tells the view what to show. A [`LiveBudget`] bounds the
+//! payload bytes alive in a viewer at once, across all its sinks, and each
+//! [`Reservation`] returns its bytes when dropped.
 //!
 //! # Example
 //!
@@ -80,4 +82,4 @@ pub use protocol::{
     LIVE_MESSAGE_BYTES, LIVE_PAYLOAD_BYTES, LiveError, LiveMessage, LiveSink, MSG_FRAGMENT,
     MSG_INIT, SinkError, live_message,
 };
-pub use reconnect::{FeedEvent, Next, Reconnect, SessionEnd};
+pub use reconnect::{FeedEvent, LIVE_SILENCE, Next, Reconnect, SessionEnd};

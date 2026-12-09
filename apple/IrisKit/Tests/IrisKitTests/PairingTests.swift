@@ -132,3 +132,28 @@ private func engaged() -> Pairing {
         wallUs: nil)
     #expect(pairing.place(last, of: .audio, arrivedAt: 0) != .onArrival)
 }
+
+@Test func aPairingThatHoldsThePictureShowsItHalfASecondAfterItsArrival() {
+    let pairing = Pairing(holdsPicture: true)
+    #expect(
+        pairing.place(sample(100), of: .video, arrivedAt: 7_000 * ms)
+            == .at(runningNs: 7_500_000_000))
+}
+
+@Test func aFrameThatArrivesLateBehindAKeyframeIsShownAtItsPace() {
+    let pairing = Pairing(holdsPicture: true)
+    _ = pairing.place(sample(100), of: .video, arrivedAt: 7_000 * ms)
+    // Two frames on, 66 ms of media, the frame arrives 300 ms late: it is shown 66 ms after
+    // the first, which is 200 ms after its arrival.
+    let late = pairing.place(sample(100, ticks: 5_940), of: .video, arrivedAt: 7_366 * ms)
+    #expect(late == .at(runningNs: 7_566_000_000))
+}
+
+@Test func aRestartedPictureThatIsHeldIsPlacedAnewWithoutSound() {
+    let pairing = Pairing(holdsPicture: true)
+    _ = pairing.place(sample(100), of: .video, arrivedAt: 7_000 * ms)
+    pairing.restart(.video)
+    #expect(
+        pairing.place(sample(3), of: .video, arrivedAt: 9_000 * ms) == .at(runningNs: 9_500_000_000)
+    )
+}

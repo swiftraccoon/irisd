@@ -68,6 +68,14 @@ struct Args {
         value_name = "DURATION"
     )]
     stall_for: Duration,
+    /// Keep sending sender reports through the stall, as a camera whose
+    /// picture stops while its session lives.
+    #[arg(long)]
+    stall_reports: bool,
+    /// Send the sound through the stall, as from a camera whose picture
+    /// alone stops.
+    #[arg(long)]
+    stall_sound: bool,
     /// RTP timestamp of each session's first frame, instead of a drawn one;
     /// a value just below 4294967296 puts the 32-bit wrap inside the stream.
     #[arg(long, value_name = "TICKS")]
@@ -89,6 +97,8 @@ impl Args {
             drop_every: self.drop_every,
             stall_after: self.stall_after,
             stall_for: self.stall_for,
+            stall_reports: self.stall_reports,
+            stall_sound: self.stall_sound,
             delivery: self.delivery(),
             base_rtp: self.base_rtp.map(RtpTimestamp::new),
             max_connections: usize::try_from(self.max_connections)?,
@@ -297,6 +307,8 @@ mod tests {
             (1_400, None, None)
         );
         assert_eq!(defaults.stall_for, Duration::from_secs(10));
+        assert!(!defaults.stall_reports);
+        assert!(!defaults.stall_sound);
         assert_eq!(
             (defaults.delivery, defaults.max_connections),
             (Delivery::PerPacket, 256)
@@ -310,6 +322,8 @@ mod tests {
             "--drop-every=5",
             "--stall-after=2s",
             "--stall-for=3s",
+            "--stall-reports",
+            "--stall-sound",
             "--pace",
             "--max-connections=7",
             "--base-rtp=4294960000",
@@ -331,6 +345,8 @@ mod tests {
                 Delivery::Paced
             )
         );
+        assert!(chosen.stall_reports);
+        assert!(chosen.stall_sound);
     }
 
     #[test]

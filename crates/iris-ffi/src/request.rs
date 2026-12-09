@@ -13,7 +13,8 @@ use crate::error::ClientError;
 /// The transport in Swift sends it and asks it what to read of the answer.
 /// The example of the [crate](crate) reads one.
 ///
-/// It exports no body: no request the binding hands out has one.
+/// A request that sends a body gives it through [`HttpRequest::body`]. Its
+/// `Debug` output shows the length of the body and none of its bytes.
 #[derive(Debug, Object)]
 pub struct HttpRequest(api::HttpRequest);
 
@@ -39,6 +40,15 @@ impl HttpRequest {
     #[must_use]
     pub fn url(&self) -> String {
         self.0.url().to_string()
+    }
+
+    /// The body of the request, copied, or nothing for a request that sends
+    /// none. A body is JSON, and a transport sends it with
+    /// `Content-Type: application/json`. The example of
+    /// [`ApiOrigin::retain_event`](crate::ApiOrigin::retain_event) reads one.
+    #[must_use]
+    pub fn body(&self) -> Option<Vec<u8>> {
+        self.0.body().map(<[u8]>::to_vec)
     }
 
     /// How long the transport waits for the head of the answer or for its

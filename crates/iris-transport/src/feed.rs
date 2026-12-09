@@ -1,16 +1,18 @@
 //! The live feed of one view: a WebSocket client that pushes the daemon's
 //! fragmented MP4 byte stream into the view's sink, and connects again as the
-//! feed's [`Reconnect`] says until it is cancelled. The framing of the
-//! messages, the policy, and the events it sends the view are those of
+//! feed's [`Reconnect`] says until it is cancelled. A session in which
+//! nothing arrives for [`LIVE_SILENCE`] fails. The framing of the messages,
+//! the policy, and the events it sends the view are those of
 //! [`iris_client::live`]; this module carries them.
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_channel::Sender;
 use iris_client::live::{
-    FeedEvent, LIVE_MESSAGE_BYTES, LiveError, LiveMessage, LiveSink, Next, Reconnect, SessionEnd,
-    SinkError, live_message,
+    FeedEvent, LIVE_MESSAGE_BYTES, LIVE_SILENCE, LiveError, LiveMessage, LiveSink, Next, Reconnect,
+    SessionEnd, SinkError, live_message,
 };
 use iris_client::origin::ApiOrigin;
 use iris_core::id::{CameraId, StreamKind};
@@ -28,6 +30,10 @@ use url::Url;
 use crate::client::Bearer;
 
 /// Where a live feed connects. Its `Debug` output redacts the token.
+///
+/// A session in which nothing arrives for [`LIVE_SILENCE`] fails: its
+/// connection with its handshake, its first message, or a wait for a later
+/// message elapsed.
 ///
 /// The token travels in each session's WebSocket handshake. The tungstenite
 /// crate writes the whole request at trace level under the log target that
@@ -157,7 +163,8 @@ impl Feed {
     /// ceiling sends [`FeedEvent::Oversized`] first, and the pause doubles, up
     /// to a minute, until the sink takes a fragment again, which sends
     /// [`FeedEvent::Live`]. An audio feed the daemon answers with 404 ends:
-    /// the camera records no audio.
+    /// the camera records no audio. A session in which nothing arrives for
+    /// [`LIVE_SILENCE`] fails, and the feed connects again after its pause.
     ///
     /// The feed waits for room in `events` for every event, so a bounded
     /// channel loses none, [`FeedEvent::Live`] among them; while it waits for
@@ -168,7 +175,8 @@ impl Feed {
     /// Each ending is logged with the feed's `camera`:
     ///
     /// - a failed session as a warning, "live feed failed", whose `error` is
-    ///   the failure and each of its sources after a colon;
+    ///   the failure, then each source whose text the gathered text does not
+    ///   end with, after a colon;
     /// - a frame above the ceiling as a warning, "live frame exceeds the
     ///   message ceiling", with `limit_bytes` and `retry_s`;
     /// - a closed session as "live feed ended", at debug level;
@@ -198,16 +206,33 @@ impl Feed {
         events: Sender<FeedEvent>,
         cancel: CancellationToken,
     ) {
+        self.run_within(LIVE_SILENCE, sink, events, cancel).await;
+    }
+
+    /// Runs the feed as [`Feed::run`] does, waiting at most `silence` for
+    /// anything to arrive in each session: the answer to its handshake, its
+    /// first message, and each message after.
+    async fn run_within<S: LiveSink + ?Sized>(
+        self,
+        silence: Duration,
+        sink: Arc<S>,
+        events: Sender<FeedEvent>,
+        cancel: CancellationToken,
+    ) {
         let url = self.url();
         let mut reconnect = Reconnect::new(self.kind);
+        // Whether the view shows a failed session: the next session that
+        // takes a fragment announces video's return.
+        let mut failed = false;
         loop {
-            let announce = reconnect.is_backing_off().then_some(&events);
+            let announce = (reconnect.is_backing_off() || failed).then_some(&events);
             let Session { outcome, delivered } = tokio::select! {
                 () = cancel.cancelled() => return,
                 session = session(
                     &url,
                     self.token.as_ref(),
                     Some(Connector::Rustls(Arc::clone(&self.tls))),
+                    silence,
                     &*sink,
                     announce,
                 ) => session,
@@ -218,9 +243,11 @@ impl Feed {
                 return;
             };
             // A session that delivered video ends the back-off before the
-            // session's ending is weighed.
+            // session's ending is weighed, and the view no longer shows a
+            // failure.
             if delivered {
                 reconnect.delivered();
+                failed = false;
             }
             let delay = match reconnect.after(end) {
                 Next::Retry(delay) => delay,
@@ -247,6 +274,21 @@ impl Feed {
                     Err(error) => {
                         let text = failure_text(error);
                         warn!(camera = %self.camera, error = %text, "live feed failed");
+                        // The view shows why the session failed until a later
+                        // session delivers video.
+                        if !deliver(
+                            &events,
+                            FeedEvent::Failed {
+                                reason: text,
+                                retry_in: delay,
+                            },
+                            &cancel,
+                        )
+                        .await
+                        {
+                            return;
+                        }
+                        failed = true;
                     }
                 }
             }
@@ -315,8 +357,8 @@ enum Ending {
 
 /// Why a session failed. Each has the text of the error it holds, or of the
 /// rule the message broke. The feed's "live feed failed" line, which the
-/// Linux viewer logs, therefore names the failure in the words of what
-/// refused it.
+/// Linux viewer logs, names the failure in the words of what refused it. A
+/// source's text follows unless the text gathered so far ends with it.
 #[derive(Debug, Error)]
 enum SessionError {
     /// The URL is not one tungstenite takes, or the connection, its
@@ -333,6 +375,10 @@ enum SessionError {
     /// A text message arrived on the binary feed.
     #[error("text message on the binary live feed")]
     Text,
+    /// Nothing arrived within `silence`: the connection with its handshake
+    /// did not finish, or a wait for the next message elapsed.
+    #[error("nothing arrived for {0:?}")]
+    Silent(Duration),
 }
 
 /// Sends `event` unless `cancel` fires first, waiting for room in a full
@@ -373,17 +419,22 @@ fn session_end(outcome: &Result<Ending, SessionError>) -> Option<SessionEnd> {
 }
 
 /// The text of a failed session as the "live feed failed" line logs it: the
-/// error and then each of its sources, after a colon apiece.
+/// error, then each source whose text the gathered text does not end with,
+/// after a colon apiece.
 fn failure_text(error: &SessionError) -> String {
     use std::error::Error as _;
 
-    let mut texts = vec![error.to_string()];
+    let mut text = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {
-        texts.push(cause.to_string());
+        let cause_text = cause.to_string();
+        if !text.ends_with(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
         source = cause.source();
     }
-    texts.join(": ")
+    text
 }
 
 fn connect_request(url: &Url, token: Option<&Bearer>) -> Result<Request<()>, SessionError> {
@@ -402,7 +453,10 @@ fn connect_request(url: &Url, token: Option<&Bearer>) -> Result<Request<()>, Ses
 /// text message, an empty message, or an unknown type byte breaks the fixed
 /// protocol and fails the session, as does a message the sink refuses.
 /// `connector` selects the TLS trust for `wss`; the feed passes its shared
-/// configuration. `announce` receives [`FeedEvent::Live`] once the sink has
+/// configuration. `silence` bounds the connection with its handshake and each
+/// wait for the next message: a wait that elapses fails the session as
+/// [`SessionError::Silent`], and whatever arrives ends a wait, a ping or a
+/// pong included. `announce` receives [`FeedEvent::Live`] once the sink has
 /// taken the first fragment: the session waits for room for it, and ends
 /// [`Ending::Unheard`] when its receiver is closed. The handshake sends
 /// `token` in `Authorization`, and tungstenite logs the whole request under
@@ -411,6 +465,7 @@ async fn session<S: LiveSink + ?Sized>(
     url: &Url,
     token: Option<&Bearer>,
     connector: Option<Connector>,
+    silence: Duration,
     sink: &S,
     announce: Option<&Sender<FeedEvent>>,
 ) -> Session {
@@ -419,16 +474,27 @@ async fn session<S: LiveSink + ?Sized>(
     let mut delivered = false;
     let outcome: Result<Ending, SessionError> = async {
         let request = connect_request(url, token)?;
-        let (stream, _) = tokio_tungstenite::connect_async_tls_with_config(
-            request,
-            Some(websocket_config()),
-            /* disable_nagle */ false,
-            connector,
+        let connected = tokio::time::timeout(
+            silence,
+            tokio_tungstenite::connect_async_tls_with_config(
+                request,
+                Some(websocket_config()),
+                /* disable_nagle */ false,
+                connector,
+            ),
         )
-        .await?;
+        .await
+        .map_err(|_| SessionError::Silent(silence))?;
+        let (stream, _) = connected?;
         let (_, mut read) = stream.split();
         sink.reset();
-        while let Some(message) = read.next().await {
+        loop {
+            let Some(message) = tokio::time::timeout(silence, read.next())
+                .await
+                .map_err(|_| SessionError::Silent(silence))?
+            else {
+                return Ok(Ending::Closed);
+            };
             match message {
                 Ok(Message::Binary(bytes)) => {
                     let live = live_message(&bytes)?;
@@ -452,7 +518,6 @@ async fn session<S: LiveSink + ?Sized>(
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(Ending::Closed)
     }
     .await;
     Session { outcome, delivered }
@@ -597,6 +662,11 @@ mod tests {
     #[error("handshake refused")]
     struct Wrapping(#[source] io::Error);
 
+    /// A failure whose text holds another's in the middle, not at its end.
+    #[derive(Debug, Error)]
+    #[error("handshake refused: connection reset")]
+    struct TwoTexts(#[source] io::Error);
+
     /// A failed session without a source has the text of its failure alone.
     #[test]
     fn a_failure_without_a_source_has_its_text_alone() {
@@ -608,19 +678,42 @@ mod tests {
         );
     }
 
-    /// A failed session has the text that the `{:#}` of `anyhow` writes of an
-    /// error's chain: the failure and then each source after a colon, down
-    /// the whole chain.
+    /// A failed session has the text of its error and then each source whose
+    /// text the gathered text does not end with, after a colon apiece.
     #[test]
     fn a_failure_has_the_text_of_each_of_its_sources() {
         let reset = io::Error::other("connection reset");
         let broken = WebSocketError::Io(io::Error::other(Wrapping(reset)));
-        // The text of the tungstenite error holds that of the I/O error,
-        // whose source is the one it wraps: the chain repeats a text, as the
-        // `{:#}` of `anyhow` does.
+        // The tungstenite error's text ends with the I/O error's text, and
+        // that text ends with the text the I/O error wraps: both repeats are
+        // left out.
         assert_eq!(
             failure_text(&SessionError::from(broken)),
-            "IO error: handshake refused: handshake refused: connection reset"
+            "IO error: handshake refused: connection reset"
+        );
+    }
+
+    /// A failed session whose sources only repeat the end of its text has
+    /// that text once.
+    #[test]
+    fn a_failure_leaves_out_a_source_its_text_ends_with() {
+        let repeated = io::Error::other("handshake refused");
+        let broken = WebSocketError::Io(io::Error::other(Wrapping(repeated)));
+        assert_eq!(
+            failure_text(&SessionError::from(broken)),
+            "IO error: handshake refused"
+        );
+    }
+
+    /// A source whose text appears in the middle of the gathered text, not at
+    /// its end, is still appended.
+    #[test]
+    fn a_failure_keeps_a_source_that_its_text_holds_elsewhere() {
+        let middle = io::Error::other("handshake refused");
+        let broken = WebSocketError::Io(io::Error::other(TwoTexts(middle)));
+        assert_eq!(
+            failure_text(&SessionError::from(broken)),
+            "IO error: handshake refused: connection reset: handshake refused"
         );
     }
 
@@ -685,6 +778,7 @@ mod tests {
                 &url,
                 Some(&fixture::bearer("fixture")),
                 Some(Connector::Rustls(platform_only)),
+                Duration::from_secs(10),
                 &sink,
                 None,
             ),
@@ -711,6 +805,7 @@ mod tests {
                 &url,
                 Some(&fixture::bearer("fixture")),
                 Some(Connector::Rustls(with_ca_file)),
+                Duration::from_secs(10),
                 &sink,
                 None,
             ),
@@ -793,6 +888,10 @@ mod tests {
     /// How the plain-WebSocket fixture ends each session after its init message.
     #[derive(Clone, Copy)]
     enum Script {
+        /// Nothing after the upgrade: the session stays open and hears nothing.
+        Silent,
+        /// Eight fragments 100 ms apart, then a normal close.
+        FragmentsApart,
         /// One fragment with this many payload bytes, then a normal close.
         Fragment(usize),
         /// One fragment of four payload bytes, and then nothing: the session
@@ -834,9 +933,20 @@ mod tests {
                 let turn = sessions.fetch_add(1, Ordering::SeqCst);
                 let script = scripts[turn.min(scripts.len() - 1)];
                 upgrade.on_upgrade(move |mut socket| async move {
-                    let init = vec![MSG_INIT, 0, 0, 0, 8];
-                    let _ = socket.send(AxumMessage::Binary(init.into())).await;
+                    if !matches!(script, Script::Silent) {
+                        let init = vec![MSG_INIT, 0, 0, 0, 8];
+                        let _ = socket.send(AxumMessage::Binary(init.into())).await;
+                    }
                     match script {
+                        Script::Silent => std::future::pending::<()>().await,
+                        Script::FragmentsApart => {
+                            for _ in 0..8 {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                                let fragment = vec![MSG_FRAGMENT, 0, 0, 0, 0];
+                                let _ = socket.send(AxumMessage::Binary(fragment.into())).await;
+                            }
+                            let _ = socket.send(AxumMessage::Close(None)).await;
+                        }
                         Script::Fragment(payload) => {
                             let mut fragment = vec![0u8; payload + 1];
                             fragment[0] = MSG_FRAGMENT;
@@ -885,10 +995,123 @@ mod tests {
     async fn plain_session(address: SocketAddr) -> Result<Ending, SessionError> {
         let url = Url::parse(&format!("ws://{address}/api/streams/cam1/main/live")).unwrap();
         let sink = RecordingSink::default();
-        tokio::time::timeout(TEST_DEADLINE, session(&url, None, None, &sink, None))
-            .await
-            .expect("the session ends before the deadline")
+        tokio::time::timeout(
+            TEST_DEADLINE,
+            session(&url, None, None, Duration::from_secs(10), &sink, None),
+        )
+        .await
+        .expect("the session ends before the deadline")
+        .outcome
+    }
+
+    /// A listener on the loopback that accepts a connection and writes
+    /// nothing: a handshake that never gets an answer.
+    async fn silent_listener() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        address
+    }
+
+    /// A session that hears nothing after its handshake fails as silent,
+    /// after the limit and before the deadline.
+    #[tokio::test]
+    async fn a_session_that_hears_nothing_after_its_handshake_fails_as_silent() {
+        let silence = Duration::from_millis(300);
+        let address = plain_websocket_fixture(Script::Silent).await;
+        let sink = RecordingSink::default();
+        let started = Instant::now();
+        let held = tokio::time::timeout(
+            TEST_DEADLINE,
+            session(&live_url(address), None, None, silence, &sink, None),
+        )
+        .await
+        .expect("the session ends before the deadline");
+        let took = started.elapsed();
+        let error = held.outcome.expect_err("nothing arrives");
+        assert!(matches!(error, SessionError::Silent(_)), "{error:?}");
+        assert_eq!(error.to_string(), "nothing arrived for 300ms");
+        assert!(took >= silence && took < TEST_DEADLINE, "{took:?}");
+    }
+
+    /// A handshake that is never answered fails as silent, after the limit
+    /// and before the deadline.
+    #[tokio::test]
+    async fn a_handshake_that_is_never_answered_fails_as_silent() {
+        let silence = Duration::from_millis(300);
+        let address = silent_listener().await;
+        let sink = RecordingSink::default();
+        let started = Instant::now();
+        let held = tokio::time::timeout(
+            TEST_DEADLINE,
+            session(&live_url(address), None, None, silence, &sink, None),
+        )
+        .await
+        .expect("the session ends before the deadline");
+        let took = started.elapsed();
+        let error = held.outcome.expect_err("the handshake is never answered");
+        assert!(matches!(error, SessionError::Silent(_)), "{error:?}");
+        assert_eq!(error.to_string(), "nothing arrived for 300ms");
+        assert!(took >= silence && took < TEST_DEADLINE, "{took:?}");
+    }
+
+    /// A session that goes silent after a fragment fails as silent, after
+    /// the limit and before the deadline.
+    #[tokio::test]
+    async fn a_session_that_goes_silent_after_a_fragment_fails_as_silent() {
+        let silence = Duration::from_millis(300);
+        let address = plain_websocket_fixture(Script::Hold).await;
+        let sink = RecordingSink::default();
+        let started = Instant::now();
+        let held = tokio::time::timeout(
+            TEST_DEADLINE,
+            session(&live_url(address), None, None, silence, &sink, None),
+        )
+        .await
+        .expect("the session ends before the deadline");
+        let took = started.elapsed();
+        let error = held
             .outcome
+            .expect_err("nothing arrives after the fragment");
+        assert!(matches!(error, SessionError::Silent(_)), "{error:?}");
+        assert_eq!(error.to_string(), "nothing arrived for 300ms");
+        assert!(held.delivered, "the sink took the fragment");
+        assert!(took >= silence && took < TEST_DEADLINE, "{took:?}");
+    }
+
+    /// Messages closer together than the limit keep a session: eight
+    /// fragments a third of the limit apart outlast twice the limit, and the
+    /// server's close ends the session as closed.
+    #[tokio::test]
+    async fn messages_closer_than_the_limit_keep_a_session() {
+        let silence = Duration::from_millis(300);
+        let address = plain_websocket_fixture(Script::FragmentsApart).await;
+        let sink = RecordingSink::default();
+        let started = Instant::now();
+        let held = tokio::time::timeout(
+            TEST_DEADLINE,
+            session(&live_url(address), None, None, silence, &sink, None),
+        )
+        .await
+        .expect("the session ends before the deadline");
+        let took = started.elapsed();
+        assert_eq!(
+            held.outcome.expect("the server closes the session"),
+            Ending::Closed
+        );
+        assert_eq!(
+            sink.queued_bytes(),
+            4 + 8 * 4,
+            "every fragment reaches the sink"
+        );
+        assert!(
+            took > silence * 2,
+            "the session outlasts twice the limit: {took:?}"
+        );
+        assert!(took < TEST_DEADLINE, "{took:?}");
     }
 
     /// A close with a code other than 1009 ends the session as closed: a
@@ -923,9 +1146,12 @@ mod tests {
         let below = plain_websocket_fixture(Script::Fragment(15 << 20)).await;
         let url = Url::parse(&format!("ws://{below}/api/streams/cam1/main/live")).unwrap();
         let sink = RecordingSink::default();
-        tokio::time::timeout(TEST_DEADLINE, session(&url, None, None, &sink, None))
-            .await
-            .expect("the session ends before the deadline");
+        tokio::time::timeout(
+            TEST_DEADLINE,
+            session(&url, None, None, Duration::from_secs(10), &sink, None),
+        )
+        .await
+        .expect("the session ends before the deadline");
         assert_eq!(sink.queued_bytes(), 4 + (15 << 20));
     }
 
@@ -958,9 +1184,12 @@ mod tests {
         let at = plain_websocket_fixture(Script::Fragment(payload)).await;
         let url = Url::parse(&format!("ws://{at}/api/streams/cam1/main/live")).unwrap();
         let sink = RecordingSink::default();
-        tokio::time::timeout(TEST_DEADLINE, session(&url, None, None, &sink, None))
-            .await
-            .expect("the session ends before the deadline");
+        tokio::time::timeout(
+            TEST_DEADLINE,
+            session(&url, None, None, Duration::from_secs(10), &sink, None),
+        )
+        .await
+        .expect("the session ends before the deadline");
         assert_eq!(sink.queued_bytes(), 4 + payload as u64);
     }
 
@@ -1092,6 +1321,11 @@ mod tests {
             events_tx,
             cancel.clone(),
         ));
+        let failure = next_event(&events_rx).await;
+        let FeedEvent::Failed { reason, .. } = &failure else {
+            panic!("the video feed reports its failure: {failure:?}");
+        };
+        assert!(reason.contains("404"), "{failure:?}");
         let event = next_event(&events_rx).await;
         assert!(
             event == FeedEvent::Restart && !picture.is_finished(),
@@ -1513,13 +1747,71 @@ mod tests {
         );
     }
 
-    /// After a session that failed on a refused payload, the feed restarts
-    /// the view to connect again, and sends nothing before.
+    /// After a session that failed on a refused payload, the feed tells the
+    /// view why and restarts it to connect again.
     #[tokio::test]
     async fn a_refused_payload_restarts_the_view() {
         let address = plain_websocket_fixture(Script::Fragment(0)).await;
         let events = first_session(feed_of(address, "restarter", StreamKind::Main)).await;
-        assert_eq!(events, [FeedEvent::Restart]);
+        assert_eq!(
+            events,
+            [
+                FeedEvent::Failed {
+                    reason: "live input payload is empty".into(),
+                    retry_in: Duration::from_secs(2)
+                },
+                FeedEvent::Restart
+            ]
+        );
+    }
+
+    /// A silent session is a failed one to the feed: it sends the restart a
+    /// failed session gives and logs the silence's text.
+    #[tokio::test]
+    async fn a_silent_session_is_a_failed_one_to_the_feed() {
+        assert_eq!(fixture::logged("camera=quiet"), Vec::<String>::new());
+        let address = plain_websocket_fixture(Script::Silent).await;
+        let (events_tx, events_rx) = async_channel::unbounded();
+        let cancel = CancellationToken::new();
+        let quiet = feed_of(address, "quiet", StreamKind::Main);
+        let running = tokio::spawn(quiet.run_within(
+            Duration::from_millis(300),
+            Arc::new(RecordingSink::default()),
+            events_tx,
+            cancel.clone(),
+        ));
+        assert_eq!(
+            next_event(&events_rx).await,
+            FeedEvent::Failed {
+                reason: "nothing arrived for 300ms".into(),
+                retry_in: Duration::from_secs(2)
+            }
+        );
+        assert_eq!(next_event(&events_rx).await, FeedEvent::Restart);
+        cancel.cancel();
+        tokio::time::timeout(TEST_DEADLINE, running)
+            .await
+            .expect("cancellation stops the feed")
+            .unwrap();
+        let lines = fixture::logged("camera=quiet");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("nothing arrived for"), "{lines:?}");
+        // The feed hands the policy the ending of a failed session.
+        let sink = RecordingSink::default();
+        let held = tokio::time::timeout(
+            TEST_DEADLINE,
+            session(
+                &live_url(address),
+                None,
+                None,
+                Duration::from_millis(300),
+                &sink,
+                None,
+            ),
+        )
+        .await
+        .expect("the session ends before the deadline");
+        assert_eq!(session_end(&held.outcome), Some(SessionEnd::Failed));
     }
 
     /// After a session that the server closed, the feed restarts the view
@@ -1529,6 +1821,167 @@ mod tests {
         let closing = plain_websocket_fixture(Script::Fragment(4)).await;
         let events = first_session(feed_of(closing, "reopener", StreamKind::Main)).await;
         assert_eq!(events, [FeedEvent::Restart]);
+    }
+
+    /// A failed session tells the view why before it restarts it.
+    #[tokio::test]
+    async fn a_failed_session_tells_the_view_why_before_the_restart() {
+        let address = plain_websocket_fixture(Script::Text).await;
+        let events = first_session(feed_of(address, "texter", StreamKind::Main)).await;
+        assert_eq!(
+            events,
+            [
+                FeedEvent::Failed {
+                    reason: "text message on the binary live feed".into(),
+                    retry_in: Duration::from_secs(2)
+                },
+                FeedEvent::Restart
+            ]
+        );
+    }
+
+    /// A handshake the daemon refuses tells the view its status, without the
+    /// bearer, the address, or the URL.
+    #[tokio::test]
+    async fn a_refused_handshake_tells_the_view_its_status() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, Router::new()).await });
+        let api = format!("http://{addr}");
+        let events = first_session(feed(&api, Some("t0ken"))).await;
+        let [FeedEvent::Failed { reason, retry_in }, FeedEvent::Restart] = events.as_slice() else {
+            panic!("the feed reports its failure before the restart: {events:?}");
+        };
+        assert_eq!(*retry_in, Duration::from_secs(2));
+        assert!(reason.contains("404"), "{reason}");
+        assert!(!reason.contains("t0ken"), "{reason}");
+        assert!(!reason.contains(&addr.to_string()), "{reason}");
+        assert!(!reason.contains("ws://"), "{reason}");
+    }
+
+    /// A failed session tells the view its source's text once, as the log
+    /// line does.
+    #[tokio::test]
+    async fn a_failed_session_tells_the_view_its_source_text_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let events = first_session(feed_of(address, "sourced", StreamKind::Main)).await;
+        let [FeedEvent::Failed { reason, .. }, FeedEvent::Restart] = events.as_slice() else {
+            panic!("the feed reports its failure before the restart: {events:?}");
+        };
+        assert_eq!(reason.matches("Connection refused").count(), 1, "{reason}");
+    }
+
+    /// A silent session tells the view how long nothing arrived.
+    #[tokio::test]
+    async fn a_silent_session_tells_the_view_how_long_nothing_arrived() {
+        let address = plain_websocket_fixture(Script::Silent).await;
+        let (events_tx, events_rx) = async_channel::unbounded();
+        let cancel = CancellationToken::new();
+        let quiet = feed_of(address, "silent", StreamKind::Main);
+        let running = tokio::spawn(quiet.run_within(
+            Duration::from_millis(300),
+            Arc::new(RecordingSink::default()),
+            events_tx,
+            cancel.clone(),
+        ));
+        assert_eq!(
+            next_event(&events_rx).await,
+            FeedEvent::Failed {
+                reason: "nothing arrived for 300ms".into(),
+                retry_in: Duration::from_secs(2)
+            }
+        );
+        cancel.cancel();
+        tokio::time::timeout(TEST_DEADLINE, running)
+            .await
+            .expect("cancellation stops the feed")
+            .unwrap();
+    }
+
+    /// A session the server closes after a fragment tells the view of no
+    /// failure.
+    #[tokio::test]
+    async fn a_closed_session_tells_the_view_of_no_failure() {
+        let closing = plain_websocket_fixture(Script::Fragment(4)).await;
+        let events = first_session(feed_of(closing, "closing", StreamKind::Main)).await;
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, FeedEvent::Failed { .. })),
+            "{events:?}"
+        );
+        assert_eq!(events.last(), Some(&FeedEvent::Restart), "{events:?}");
+    }
+
+    /// A session that takes a fragment after a failed one announces video's
+    /// return.
+    #[tokio::test]
+    async fn video_after_a_failed_session_is_announced() {
+        // The test waits out the real 2 s pauses: a paused clock would jump
+        // to the deadline whenever the runtime waited on the loopback socket.
+        let address = scripted_websocket_fixture(&[Script::Text, Script::Fragment(4)]).await;
+        let (events_tx, events_rx) = async_channel::unbounded();
+        let cancel = CancellationToken::new();
+        let running = tokio::spawn(feed(&format!("http://{address}"), None).run(
+            Arc::new(RecordingSink::default()),
+            events_tx,
+            cancel.clone(),
+        ));
+        let mut events = Vec::new();
+        for _ in 0..4 {
+            events.push(next_event(&events_rx).await);
+        }
+        cancel.cancel();
+        tokio::time::timeout(TEST_DEADLINE, running)
+            .await
+            .expect("cancellation stops the feed")
+            .unwrap();
+        assert_eq!(
+            events,
+            [
+                FeedEvent::Failed {
+                    reason: "text message on the binary live feed".into(),
+                    retry_in: Duration::from_secs(2)
+                },
+                FeedEvent::Restart,
+                FeedEvent::Live,
+                FeedEvent::Restart
+            ]
+        );
+    }
+
+    /// Video's return is announced once after a failure, not with every
+    /// session that takes a fragment.
+    #[tokio::test]
+    async fn video_after_a_failure_is_announced_once() {
+        // The test waits out the real 2 s pauses: a paused clock would jump
+        // to the deadline whenever the runtime waited on the loopback socket.
+        let address =
+            scripted_websocket_fixture(&[Script::Text, Script::Fragment(4), Script::Fragment(4)])
+                .await;
+        let (events_tx, events_rx) = async_channel::unbounded();
+        let cancel = CancellationToken::new();
+        let running = tokio::spawn(feed(&format!("http://{address}"), None).run(
+            Arc::new(RecordingSink::default()),
+            events_tx,
+            cancel.clone(),
+        ));
+        let mut events = Vec::new();
+        for _ in 0..5 {
+            events.push(next_event(&events_rx).await);
+        }
+        cancel.cancel();
+        tokio::time::timeout(TEST_DEADLINE, running)
+            .await
+            .expect("cancellation stops the feed")
+            .unwrap();
+        let live = events
+            .iter()
+            .filter(|event| matches!(event, FeedEvent::Live))
+            .count();
+        assert_eq!(live, 1, "{events:?}");
     }
 
     /// After a frame above the ceiling, the feed reports the pause to the
@@ -1546,6 +1999,32 @@ mod tests {
                 FeedEvent::Restart
             ]
         );
+    }
+
+    /// A feed of a closed port fails its session: neither the event it sends
+    /// nor the line it logs names the address or the port.
+    #[tokio::test]
+    async fn a_feed_that_cannot_connect_names_no_url() {
+        assert_eq!(fixture::logged("camera=unreached"), Vec::<String>::new());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let events = first_session(feed_of(address, "unreached", StreamKind::Sub)).await;
+        let [FeedEvent::Failed { reason, retry_in }, FeedEvent::Restart] = events.as_slice() else {
+            panic!("the feed reports its failure before the restart: {events:?}");
+        };
+        assert_eq!(*retry_in, Duration::from_secs(2));
+        let shown = format!("{events:?}");
+        assert!(!shown.contains(&address.ip().to_string()), "{shown}");
+        assert!(!shown.contains(&address.port().to_string()), "{shown}");
+        assert!(!reason.contains(&address.ip().to_string()), "{reason}");
+        assert!(!reason.contains(&address.port().to_string()), "{reason}");
+        let lines = fixture::logged("camera=unreached");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line = &lines[0];
+        assert!(line.contains("live feed failed"), "{line}");
+        assert!(!line.contains(&address.ip().to_string()), "{line}");
+        assert!(!line.contains(&address.port().to_string()), "{line}");
     }
 
     /// A closed session logs its line at debug level, with the feed's camera.
@@ -1582,11 +2061,11 @@ mod tests {
     /// camera.
     #[tokio::test]
     async fn an_audio_feed_that_ends_logs_its_line() {
-        assert_eq!(fixture::logged("camera=silent"), Vec::<String>::new());
-        refused_audio_feed("silent").await;
+        assert_eq!(fixture::logged("camera=soundless"), Vec::<String>::new());
+        refused_audio_feed("soundless").await;
         assert_eq!(
-            fixture::logged("camera=silent"),
-            ["DEBUG iris_transport::feed: the camera has no live audio camera=silent"]
+            fixture::logged("camera=soundless"),
+            ["DEBUG iris_transport::feed: the camera has no live audio camera=soundless"]
         );
     }
 
@@ -1695,7 +2174,14 @@ mod tests {
         let sink = RecordingSink::default();
         let refused = tokio::time::timeout(
             TEST_DEADLINE,
-            session(&live_url(address), None, None, &sink, None),
+            session(
+                &live_url(address),
+                None,
+                None,
+                Duration::from_secs(10),
+                &sink,
+                None,
+            ),
         )
         .await
         .expect("the handshake ends before the deadline");
@@ -1764,7 +2250,14 @@ mod tests {
         let sink = RecordingSink::default();
         tokio::time::timeout(
             TEST_DEADLINE,
-            session(&url, Some(&fixture::bearer(SENTINEL)), None, &sink, None),
+            session(
+                &url,
+                Some(&fixture::bearer(SENTINEL)),
+                None,
+                Duration::from_secs(10),
+                &sink,
+                None,
+            ),
         )
         .await
         .expect("the handshake ends before the deadline");

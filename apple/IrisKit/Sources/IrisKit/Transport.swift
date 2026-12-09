@@ -14,8 +14,8 @@ func parsed(_ text: String) throws -> URL {
 
 /// The request that `URLSession` sends for `request`, a request that `iris-client` built. It
 /// takes the method and the URL of `request`, carries `bearer` in `Authorization`, and waits
-/// as long as `request` says for the answer to make progress. It carries no body: no request
-/// that the binding hands out has one.
+/// as long as `request` says for the answer to make progress. It carries the body of
+/// `request`, when it has one, as JSON.
 ///
 /// - Throws: `URLError(.badURL)` when Foundation does not parse the URL of `request`.
 func urlRequest(for request: HttpRequest, bearer: Bearer) throws -> URLRequest {
@@ -25,6 +25,11 @@ func urlRequest(for request: HttpRequest, bearer: Bearer) throws -> URLRequest {
     sent.setValue("Bearer \(bearer.token)", forHTTPHeaderField: "Authorization")
     // With no content coding, the length an answer declares is the length of its body.
     sent.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+    // A body of `iris-client` is JSON.
+    if let body = request.body() {
+        sent.httpBody = body
+        sent.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    }
     return sent
 }
 
@@ -43,7 +48,9 @@ public struct Received: Sendable {
 public protocol Fetching: Sendable {
     /// Sends `request` with `bearer` and hands back the answer.
     ///
-    /// - Throws: the `URLError` of the session when the request or its answer does not travel.
+    /// - Throws: the `URLError` of the session when the request or its answer does not travel,
+    ///   and `URLError(.cannotDecodeContentData)` when an answer whose body the request requires
+    ///   carries a content coding other than `identity`.
     func send(_ request: HttpRequest, bearer: Bearer) async throws -> Received
 }
 
@@ -77,6 +84,15 @@ func headerText(_ value: String?) -> String? {
     return value
 }
 
+/// Whether the head of `answer` carries a content coding other than `identity`: the header is
+/// present and its value, with spaces trimmed and in lower case, is not `identity`.
+func carriesCoding(_ answer: HTTPURLResponse) -> Bool {
+    guard let value = answer.value(forHTTPHeaderField: "Content-Encoding") else {
+        return false
+    }
+    return value.trimmingCharacters(in: .whitespaces).lowercased() != "identity"
+}
+
 /// Answers every redirect with no request, so a redirect is the answer of the call.
 final class NoRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(
@@ -94,6 +110,8 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate {
 /// - It reads of a body what the request says, by `bodyToRead(status:contentType:)`. It holds
 ///   a body only whole and within its limit. It stops at a declared length past the limit, or
 ///   at the first byte past it.
+/// - It asks for no content coding and refuses an answer that carries one, since the platform
+///   would decode it and the length it declared would not be that of the bytes held.
 /// - It waits for progress as long as the request says.
 /// - It keeps no cookie and no cache, and it does not wait for connectivity.
 public final class Transport: Fetching, Sendable {
@@ -130,6 +148,10 @@ public final class Transport: Fetching, Sendable {
             return Received(head: head, body: nil)
         }
         do {
+            if carriesCoding(answer) {
+                bytes.task.cancel()
+                throw URLError(.cannotDecodeContentData)
+            }
             let body = try await held(bytes, declared: answer.expectedContentLength, limit: limit)
             return Received(head: head, body: body)
         } catch {

@@ -704,6 +704,10 @@ audio against video (§5.1):
 | The picture is held only once the audio feed delivers: until then, and for a camera without audio, it shows as it is decoded | no delay where nothing needs it | a camera without audio answers 404 and its picture is never held |
 | The mapping is a running-time offset on the pad after the demuxer, and it moves only when a feed's estimate has moved more than 80 ms from what is applied, both feeds then together | between moves each medium plays at its own rate; a camera's clock drifts from the viewer's by parts per million, which takes tens of minutes to reach 80 ms | the offsets move once at the start and not again in a steady test |
 
+The iOS and macOS viewer holds the picture of its focused view from the picture's first fragment,
+with sound or without (`SoundClock::holding_picture`, `15-apple-clients.md` §3.19). The Linux viewer
+follows the table.
+
 Built: the rule is `iris_client::sound_clock` (`crates/iris-client/src/sound_clock.rs`,
 `15-apple-clients.md` §5). The Linux viewer applies it to the pads after its demuxers
 (`crates/iris-gui/src/sound.rs`, `tile.rs`). Two things go beyond the table. A feed's first estimate

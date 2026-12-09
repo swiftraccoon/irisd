@@ -7,6 +7,9 @@
     reason = "a helper of a test fails as the test does, by panicking"
 )]
 
+use std::collections::HashMap;
+use std::io;
+use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,7 +24,50 @@ use iris_replay::rtp::RtpTimestamp;
 use iris_replay::rtsp::MountName;
 use iris_replay::server::{AudioStamps, Clocks, LeftOut, Mounts, Options, Server, audio_frame};
 use iris_replay::synth::{self, Plan};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+use tracing::subscriber::{self, DefaultGuard};
+use tracing_subscriber::EnvFilter;
+
+/// Log output captured while a test runs, shared with its subscriber's writer.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().expect("log buffer").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    /// The lines the session wrote as it ended and counted a reconnect.
+    fn reconnects(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().expect("log buffer"))
+            .lines()
+            .filter(|line| line.contains("session ended; reconnecting"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// Installs a subscriber on this test's thread and returns the captured log
+/// with the guard that keeps the subscriber in place for the test's run.
+fn capture_log() -> (Captured, DefaultGuard) {
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let logging = tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::new("info"))
+        .with_target(false)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    (captured, subscriber::set_default(logging))
+}
 
 struct Collect(Mutex<Vec<Fragment>>);
 
@@ -82,12 +128,9 @@ async fn record_from(
         Arc::clone(&stats),
         shutdown.clone(),
     ));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(15);
     while sink.0.lock().unwrap().len() < at_least {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "fragments within the deadline"
-        );
+        assert!(Instant::now() < deadline, "fragments within the deadline");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     shutdown.cancel();
@@ -96,9 +139,9 @@ async fn record_from(
     (media, stats, fragments)
 }
 
-fn check(media: &Media, stats: &StreamStats, fragments: &[Fragment]) {
+fn check(media: &Media, stats: &StreamStats, fragments: &[Fragment], log: &Captured) {
     assert!(fragments.len() >= 3, "only {} fragments", fragments.len());
-    assert_eq!(stats.reconnects(), 0);
+    assert_eq!(stats.reconnects(), 0, "{}", log.reconnects());
     assert_eq!(stats.dropped_sink(), 0);
     assert!(stats.frames() >= 30, "frames {}", stats.frames());
     assert!(stats.sender_reports() >= 1, "no sender report received");
@@ -126,8 +169,9 @@ fn check(media: &Media, stats: &StreamStats, fragments: &[Fragment]) {
 
 #[tokio::test]
 async fn packet_driven_reads_record_the_replayed_frames() {
+    let (log, _guard) = capture_log();
     let (media, stats, fragments) = record(None).await;
-    check(&media, &stats, &fragments);
+    check(&media, &stats, &fragments, &log);
 }
 
 /// A camera whose 32-bit RTP timestamp wraps inside the stream, as every
@@ -135,6 +179,7 @@ async fn packet_driven_reads_record_the_replayed_frames() {
 /// wrap with every frame at its nominal duration and no snap or reconnect.
 #[tokio::test]
 async fn an_rtp_timestamp_wrap_inside_the_stream_changes_nothing() {
+    let (log, _guard) = capture_log();
     // The first frame is one second below the wrap; a fragment lasts a third
     // of a second, so the wrap falls inside the fourth.
     let options = Options {
@@ -143,7 +188,7 @@ async fn an_rtp_timestamp_wrap_inside_the_stream_changes_nothing() {
     };
     for interval in [None, Some(Duration::from_millis(20))] {
         let (media, stats, fragments) = record_from(options.clone(), interval, 9).await;
-        check(&media, &stats, &fragments);
+        check(&media, &stats, &fragments, &log);
         assert_eq!((stats.snaps(), stats.holds()), (0, 0));
         assert_eq!(fragments[0].raw_rtp, u32::MAX - 90_000);
         let wrapped = fragments
@@ -166,8 +211,9 @@ async fn an_rtp_timestamp_wrap_inside_the_stream_changes_nothing() {
 
 #[tokio::test]
 async fn timer_driven_reads_record_the_replayed_frames() {
+    let (log, _guard) = capture_log();
     let (media, stats, fragments) = record(Some(Duration::from_millis(20))).await;
-    check(&media, &stats, &fragments);
+    check(&media, &stats, &fragments, &log);
 }
 
 #[tokio::test]
@@ -238,10 +284,10 @@ async fn timer_driven_reads_reconnect_after_a_stall() {
         Arc::clone(&stats),
         shutdown.clone(),
     ));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while stats.reconnects() < 1 {
         assert!(
-            tokio::time::Instant::now() < deadline,
+            Instant::now() < deadline,
             "no reconnect after a stall (fragments: {})",
             sink.0.lock().unwrap().len()
         );
@@ -250,10 +296,10 @@ async fn timer_driven_reads_reconnect_after_a_stall() {
     let before = sink.0.lock().unwrap().len();
     assert!(before >= 1, "nothing recorded before the stall");
     // The new session delivers again until its own stall.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while sink.0.lock().unwrap().len() <= before {
         assert!(
-            tokio::time::Instant::now() < deadline,
+            Instant::now() < deadline,
             "no fragments after the reconnect"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -265,16 +311,365 @@ async fn timer_driven_reads_reconnect_after_a_stall() {
         .unwrap();
 }
 
+/// A camera whose picture stops while its sender reports go on is torn down
+/// by the inactivity timeout, which the reports do not postpone.
+#[tokio::test]
+async fn a_camera_that_reports_while_its_picture_stops_is_torn_down() {
+    let plan = Plan {
+        gops: 4,
+        frames_per_gop: 10,
+        idr_len: 20_000,
+        trail_len: 2_000,
+        ..Plan::default()
+    };
+    let media = Arc::new(Media::from_bytes(synth::recording(plan).unwrap()).unwrap());
+    let mounts = Mounts::from([(MountName::try_new("cam").unwrap(), Arc::clone(&media))]);
+    let server_options = Options {
+        stall_after: Some(Duration::from_millis(1_500)),
+        stall_for: Duration::from_secs(30),
+        stall_reports: true,
+        report_interval: Duration::from_millis(100),
+        ..Options::default()
+    };
+    let server = Server::bind("127.0.0.1:0".parse().unwrap(), mounts, server_options)
+        .await
+        .unwrap();
+    let addr = server.local_addr().unwrap();
+    tokio::spawn(server.run());
+    let source = StreamSource {
+        key: StreamKey {
+            camera: "cam1".parse().unwrap(),
+            kind: StreamKind::Main,
+        },
+        url: format!("rtsp://{addr}/cam").parse().unwrap(),
+        username: String::new(),
+        password: String::new(),
+    };
+    let options = IngestOptions {
+        read_interval: None,
+        ticker: None,
+        inactivity_timeout: Duration::from_secs(1),
+        ..IngestOptions::default()
+    };
+    let sink = Arc::new(Collect(Mutex::new(Vec::new())));
+    let stats = Arc::new(StreamStats::default());
+    let shutdown = CancellationToken::new();
+    let task = tokio::spawn(run_stream(
+        source,
+        options,
+        Arc::clone(&sink) as Arc<dyn FragmentSink>,
+        Arc::clone(&stats),
+        shutdown.clone(),
+    ));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while stats.reconnects() < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "no reconnect while the reports go on (fragments: {})",
+            sink.0.lock().unwrap().len()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let before = sink.0.lock().unwrap().len();
+    assert!(before >= 1, "nothing recorded before the stall");
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("stream task ends on shutdown")
+        .unwrap();
+}
+
+/// The timer-driven read mode tears down the camera whose reports go on
+/// while its picture stops.
+#[tokio::test]
+async fn timer_driven_reads_tear_down_a_camera_that_reports_while_its_picture_stops() {
+    let plan = Plan {
+        gops: 4,
+        frames_per_gop: 10,
+        idr_len: 20_000,
+        trail_len: 2_000,
+        ..Plan::default()
+    };
+    let media = Arc::new(Media::from_bytes(synth::recording(plan).unwrap()).unwrap());
+    let mounts = Mounts::from([(MountName::try_new("cam").unwrap(), Arc::clone(&media))]);
+    let server_options = Options {
+        stall_after: Some(Duration::from_millis(1_500)),
+        stall_for: Duration::from_secs(30),
+        stall_reports: true,
+        report_interval: Duration::from_millis(100),
+        ..Options::default()
+    };
+    let server = Server::bind("127.0.0.1:0".parse().unwrap(), mounts, server_options)
+        .await
+        .unwrap();
+    let addr = server.local_addr().unwrap();
+    tokio::spawn(server.run());
+    let source = StreamSource {
+        key: StreamKey {
+            camera: "cam1".parse().unwrap(),
+            kind: StreamKind::Main,
+        },
+        url: format!("rtsp://{addr}/cam").parse().unwrap(),
+        username: String::new(),
+        password: String::new(),
+    };
+    let interval = Duration::from_millis(20);
+    let options = IngestOptions {
+        read_interval: Some(interval),
+        ticker: Some(ReadTicker::spawn(interval)),
+        inactivity_timeout: Duration::from_secs(1),
+        ..IngestOptions::default()
+    };
+    let sink = Arc::new(Collect(Mutex::new(Vec::new())));
+    let stats = Arc::new(StreamStats::default());
+    let shutdown = CancellationToken::new();
+    let task = tokio::spawn(run_stream(
+        source,
+        options,
+        Arc::clone(&sink) as Arc<dyn FragmentSink>,
+        Arc::clone(&stats),
+        shutdown.clone(),
+    ));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while stats.reconnects() < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "no reconnect while the reports go on (fragments: {})",
+            sink.0.lock().unwrap().len()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let before = sink.0.lock().unwrap().len();
+    assert!(before >= 1, "nothing recorded before the stall");
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("stream task ends on shutdown")
+        .unwrap();
+}
+
+/// A camera whose sound goes on while its picture stops is torn down by the
+/// inactivity timeout, which the sound does not postpone.
+#[tokio::test]
+async fn a_camera_that_sends_sound_while_its_picture_stops_is_torn_down() {
+    let plan = Plan {
+        gops: 4,
+        frames_per_gop: 10,
+        idr_len: 20_000,
+        trail_len: 2_000,
+        ..Plan::default()
+    };
+    let media = Arc::new(Media::from_bytes(synth::recording(plan).unwrap()).unwrap());
+    let mounts = Mounts::from([(MountName::try_new("cam").unwrap(), Arc::clone(&media))]);
+    let server_options = Options {
+        stall_after: Some(Duration::from_millis(1_500)),
+        stall_for: Duration::from_secs(30),
+        stall_sound: true,
+        audio_sample_rate: Some(64_000),
+        ..Options::default()
+    };
+    let server = Server::bind("127.0.0.1:0".parse().unwrap(), mounts, server_options)
+        .await
+        .unwrap();
+    let addr = server.local_addr().unwrap();
+    tokio::spawn(server.run());
+    let source = StreamSource {
+        key: StreamKey {
+            camera: "cam1".parse().unwrap(),
+            kind: StreamKind::Main,
+        },
+        url: format!("rtsp://{addr}/cam").parse().unwrap(),
+        username: String::new(),
+        password: String::new(),
+    };
+    let options = IngestOptions {
+        audio: true,
+        read_interval: None,
+        ticker: None,
+        inactivity_timeout: Duration::from_secs(1),
+        ..IngestOptions::default()
+    };
+    let sink = Arc::new(Collect(Mutex::new(Vec::new())));
+    let stats = Arc::new(StreamStats::default());
+    let shutdown = CancellationToken::new();
+    let task = tokio::spawn(run_stream(
+        source,
+        options,
+        Arc::clone(&sink) as Arc<dyn FragmentSink>,
+        Arc::clone(&stats),
+        shutdown.clone(),
+    ));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while stats.reconnects() < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "no reconnect while the sound goes on (fragments: {})",
+            sink.0.lock().unwrap().len()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (video_recorded, fragments) = {
+        let before = sink.0.lock().unwrap();
+        (
+            before
+                .iter()
+                .any(|fragment| !fragment.sample_entry.is_audio()),
+            before.len(),
+        )
+    };
+    assert!(
+        video_recorded,
+        "no video fragment before the reconnect ({fragments} fragments)"
+    );
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("stream task ends on shutdown")
+        .unwrap();
+}
+
+/// The timer-driven read mode tears down the camera whose sound goes on
+/// while its picture stops.
+#[tokio::test]
+async fn timer_driven_reads_tear_down_a_camera_that_sends_sound_while_its_picture_stops() {
+    let plan = Plan {
+        gops: 4,
+        frames_per_gop: 10,
+        idr_len: 20_000,
+        trail_len: 2_000,
+        ..Plan::default()
+    };
+    let media = Arc::new(Media::from_bytes(synth::recording(plan).unwrap()).unwrap());
+    let mounts = Mounts::from([(MountName::try_new("cam").unwrap(), Arc::clone(&media))]);
+    let server_options = Options {
+        stall_after: Some(Duration::from_millis(1_500)),
+        stall_for: Duration::from_secs(30),
+        stall_sound: true,
+        audio_sample_rate: Some(64_000),
+        ..Options::default()
+    };
+    let server = Server::bind("127.0.0.1:0".parse().unwrap(), mounts, server_options)
+        .await
+        .unwrap();
+    let addr = server.local_addr().unwrap();
+    tokio::spawn(server.run());
+    let source = StreamSource {
+        key: StreamKey {
+            camera: "cam1".parse().unwrap(),
+            kind: StreamKind::Main,
+        },
+        url: format!("rtsp://{addr}/cam").parse().unwrap(),
+        username: String::new(),
+        password: String::new(),
+    };
+    let interval = Duration::from_millis(20);
+    let options = IngestOptions {
+        audio: true,
+        read_interval: Some(interval),
+        ticker: Some(ReadTicker::spawn(interval)),
+        inactivity_timeout: Duration::from_secs(1),
+        ..IngestOptions::default()
+    };
+    let sink = Arc::new(Collect(Mutex::new(Vec::new())));
+    let stats = Arc::new(StreamStats::default());
+    let shutdown = CancellationToken::new();
+    let task = tokio::spawn(run_stream(
+        source,
+        options,
+        Arc::clone(&sink) as Arc<dyn FragmentSink>,
+        Arc::clone(&stats),
+        shutdown.clone(),
+    ));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while stats.reconnects() < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "no reconnect while the sound goes on (fragments: {})",
+            sink.0.lock().unwrap().len()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (video_recorded, fragments) = {
+        let before = sink.0.lock().unwrap();
+        (
+            before
+                .iter()
+                .any(|fragment| !fragment.sample_entry.is_audio()),
+            before.len(),
+        )
+    };
+    assert!(
+        video_recorded,
+        "no video fragment before the reconnect ({fragments} fragments)"
+    );
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("stream task ends on shutdown")
+        .unwrap();
+}
+
+/// A camera that keeps sending its picture stays connected past its
+/// inactivity limit.
+#[tokio::test]
+async fn a_camera_that_sends_its_picture_outlives_its_limit() {
+    let plan = Plan {
+        gops: 4,
+        frames_per_gop: 10,
+        idr_len: 20_000,
+        trail_len: 2_000,
+        ..Plan::default()
+    };
+    let media = Arc::new(Media::from_bytes(synth::recording(plan).unwrap()).unwrap());
+    let mounts = Mounts::from([(MountName::try_new("cam").unwrap(), Arc::clone(&media))]);
+    let server = Server::bind("127.0.0.1:0".parse().unwrap(), mounts, Options::default())
+        .await
+        .unwrap();
+    let addr = server.local_addr().unwrap();
+    tokio::spawn(server.run());
+    let source = StreamSource {
+        key: StreamKey {
+            camera: "cam1".parse().unwrap(),
+            kind: StreamKind::Main,
+        },
+        url: format!("rtsp://{addr}/cam").parse().unwrap(),
+        username: String::new(),
+        password: String::new(),
+    };
+    let options = IngestOptions {
+        inactivity_timeout: Duration::from_millis(500),
+        ..IngestOptions::default()
+    };
+    let sink = Arc::new(Collect(Mutex::new(Vec::new())));
+    let stats = Arc::new(StreamStats::default());
+    let shutdown = CancellationToken::new();
+    let task = tokio::spawn(run_stream(
+        source,
+        options,
+        Arc::clone(&sink) as Arc<dyn FragmentSink>,
+        Arc::clone(&stats),
+        shutdown.clone(),
+    ));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(stats.reconnects(), 0, "the camera outlived its limit");
+    assert!(!sink.0.lock().unwrap().is_empty(), "nothing recorded");
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("stream task ends on shutdown")
+        .unwrap();
+}
+
 /// The longest the task's count of beats stood still over `span`, sampled
 /// every 50 ms.
 async fn longest_still(stats: &StreamStats, span: Duration) -> Duration {
-    let end = tokio::time::Instant::now() + span;
-    let (mut beats, mut since) = (stats.beats(), tokio::time::Instant::now());
+    let end = Instant::now() + span;
+    let (mut beats, mut since) = (stats.beats(), Instant::now());
     let mut longest = Duration::ZERO;
-    while tokio::time::Instant::now() < end {
+    while Instant::now() < end {
         tokio::time::sleep(Duration::from_millis(50)).await;
         if stats.beats() != beats {
-            (beats, since) = (stats.beats(), tokio::time::Instant::now());
+            (beats, since) = (stats.beats(), Instant::now());
         }
         longest = longest.max(since.elapsed());
     }
@@ -287,15 +682,16 @@ async fn longest_still(stats: &StreamStats, span: Duration) -> Duration {
 /// frame and no reconnection to show for it.
 #[tokio::test]
 async fn a_task_notes_that_it_is_alive_while_its_camera_sends_nothing() {
+    let (log, _guard) = capture_log();
     tokio::join!(
-        alive_while_silent(None),
-        alive_while_silent(Some(Duration::from_millis(20)))
+        alive_while_silent(None, &log),
+        alive_while_silent(Some(Duration::from_millis(20)), &log)
     );
 }
 
 /// Records a camera that stalls after half a second and checks the task's
 /// beats through twelve seconds of its silence.
-async fn alive_while_silent(read_interval: Option<Duration>) {
+async fn alive_while_silent(read_interval: Option<Duration>, log: &Captured) {
     let plan = Plan {
         gops: 4,
         frames_per_gop: 10,
@@ -346,7 +742,8 @@ async fn alive_while_silent(read_interval: Option<Duration>) {
     assert_eq!(
         (stats.frames(), stats.reconnects()),
         (frames, 0),
-        "the camera stays connected and silent"
+        "the camera stays connected and silent\n{}",
+        log.reconnects()
     );
     assert!(
         still <= Duration::from_secs(6),
@@ -366,7 +763,7 @@ async fn alive_while_silent(read_interval: Option<Duration>) {
 #[tokio::test]
 async fn a_task_notes_that_it_is_alive_while_its_camera_is_down() {
     // A port that nothing listens on.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
     let source = StreamSource {
@@ -492,10 +889,10 @@ async fn record_audio(
         Arc::clone(&stats),
         shutdown.clone(),
     ));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !enough(&sink.0.lock().unwrap()) {
         assert!(
-            tokio::time::Instant::now() < deadline,
+            Instant::now() < deadline,
             "not enough recorded within the deadline: {} fragments, {} reconnects",
             sink.0.lock().unwrap().len(),
             stats.reconnects()
@@ -519,7 +916,7 @@ async fn record_audio(
 /// the span of the recorded fragments has the decode time and the bytes of
 /// a recorded sample. Returns how many were matched.
 fn check_live_audio(live: &[Arc<LiveFrame>], audio: &[&Fragment]) -> usize {
-    let recorded: std::collections::HashMap<u64, &[u8]> = audio
+    let recorded: HashMap<u64, &[u8]> = audio
         .iter()
         .flat_map(|fragment| {
             fragment.samples.iter().enumerate().map(|(index, sample)| {
@@ -558,6 +955,7 @@ fn of_kind(collected: &[(StreamKind, Fragment)], kind: StreamKind) -> Vec<&Fragm
 /// is recorded twice.
 #[tokio::test]
 async fn a_lost_audio_packet_starts_a_run_in_both_streams() {
+    let (log, _guard) = capture_log();
     let server_options = Options {
         audio_sample_rate: Some(64_000),
         audio_lose_frame: Some(150),
@@ -573,7 +971,7 @@ async fn a_lost_audio_packet_starts_a_run_in_both_streams() {
         runs(collected, StreamKind::Audio) >= 2 && of_kind(collected, StreamKind::Audio).len() >= 16
     })
     .await;
-    assert_eq!(stats.reconnects(), 0);
+    assert_eq!(stats.reconnects(), 0, "{}", log.reconnects());
     assert_eq!(runs(&collected, StreamKind::Main), 2, "video runs");
     assert_eq!(runs(&collected, StreamKind::Audio), 2, "audio runs");
 
@@ -626,6 +1024,7 @@ async fn a_lost_audio_packet_starts_a_run_in_both_streams() {
 /// sync sample of one frame's duration, while the video records as before.
 #[tokio::test]
 async fn the_aac_stream_of_a_session_is_recorded_beside_its_video() {
+    let (log, _guard) = capture_log();
     // Stamped as cameras stamp audio: some frames early, backwards too.
     let server_options = Options {
         audio_sample_rate: Some(64_000),
@@ -675,7 +1074,7 @@ async fn the_aac_stream_of_a_session_is_recorded_beside_its_video() {
         .partition(|(kind, _)| *kind == StreamKind::Audio);
     assert!(video.iter().all(|(kind, _)| *kind == StreamKind::Main));
     assert!(video.len() >= 10, "{} video fragments", video.len());
-    assert_eq!(stats.reconnects(), 0);
+    assert_eq!(stats.reconnects(), 0, "{}", log.reconnects());
 
     check_audio_on_the_video_timeline(&audio, &video);
 }
@@ -1091,6 +1490,7 @@ struct Stepped {
 /// count through the steps, a mark on each fragment that holds one and on
 /// no other, and a live ring that carried what was recorded.
 async fn stepped(ppm: i32) -> Stepped {
+    let (log, _guard) = capture_log();
     let server_options = Options {
         audio_sample_rate: Some(64_000),
         clocks: Clocks {
@@ -1168,7 +1568,7 @@ async fn stepped(ppm: i32) -> Stepped {
             .all(|pair| pair[1].decode_time == pair[0].decode_time + 1_440),
         "live audio is not contiguous"
     );
-    assert_eq!(stats.reconnects(), 0);
+    assert_eq!(stats.reconnects(), 0, "{}", log.reconnects());
     let stepped = Stepped {
         late: stats.audio_sync_us().expect("a window read by reports") as f64 / 1_000.0,
         said: stats.sound_steps_said(),
@@ -1254,6 +1654,7 @@ async fn steps_hold_the_sound_of_a_slow_sample_clock_to_its_picture() {
 /// audio never ends a session.
 #[tokio::test]
 async fn audio_whose_frames_are_not_whole_ticks_is_left_unrecorded() {
+    let (log, _guard) = capture_log();
     let server_options = Options {
         audio_sample_rate: Some(44_100),
         ..Options::default()
@@ -1264,7 +1665,7 @@ async fn audio_whose_frames_are_not_whole_ticks_is_left_unrecorded() {
     .await;
     assert!(of_kind(&collected, StreamKind::Audio).is_empty());
     assert!(live.is_empty(), "{} live audio frames", live.len());
-    assert_eq!(stats.reconnects(), 0);
+    assert_eq!(stats.reconnects(), 0, "{}", log.reconnects());
     let video = of_kind(&collected, StreamKind::Main);
     assert!(
         video

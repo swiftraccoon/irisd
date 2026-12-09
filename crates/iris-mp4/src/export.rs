@@ -10,7 +10,7 @@
 
 use bytes::Bytes;
 
-use crate::boxes::{BoxHeader, BoxWriter, be_u32};
+use crate::boxes::{BoxHeader, BoxWriter, be_u32, be_u64};
 use crate::crc::Crc32c;
 use crate::fragment::{
     FragmentError, FragmentHeader, Sample, TRAILER_LEN, decode_trailer, encode_fragment,
@@ -445,6 +445,56 @@ pub fn with_edit_lists(init: &[u8], tracks: &[TrackEdit]) -> Result<Vec<u8>, Exp
     Ok(out)
 }
 
+/// The edit of the first track of the init segment `init`, as
+/// [`with_edit_lists`] writes one: where the presentation of the track starts
+/// in its media and how long it lasts. An export says by it how much picture
+/// it holds, which a reader compares with the fragments that arrived. `None`
+/// when `init` has no `moov` with a `trak`, when that track has no edit list,
+/// and when its edit list is not one version-1 entry whose media time is a
+/// time. The bytes come from a file, and no input panics.
+///
+/// # Example
+///
+/// ```
+/// use iris_mp4::export::{TrackEdit, first_edit, with_edit_list};
+/// # use bytes::Bytes;
+/// # use iris_mp4::init::{SampleEntry, build_init_segment};
+/// # let entry = Bytes::from_static(b"\0\0\0\x10hvc1\0\0\0\0\0\0\0\0");
+/// # let entry = SampleEntry::new(entry, "hvc1".into(), 16, 16);
+/// # let init = build_init_segment(&entry);
+///
+/// // Presentation starts half a second into the media and lasts 5.5 s.
+/// let export = with_edit_list(&init, 45_000, 5_500)?;
+/// let edit = TrackEdit {
+///     media_time: 45_000,
+///     duration_ms: 5_500,
+/// };
+/// assert_eq!(first_edit(&export), Some(edit));
+/// // An init segment as a recording holds it has no edit.
+/// assert_eq!(first_edit(&init), None);
+/// # Ok::<(), iris_mp4::export::ExportError>(())
+/// ```
+#[must_use]
+pub fn first_edit(init: &[u8]) -> Option<TrackEdit> {
+    let moov = find_box(init, 0, init.len(), *b"moov", "moov").ok()?;
+    let trak = find_box(init, moov.body, moov.end, *b"trak", "trak").ok()?;
+    let edts = find_box(init, trak.body, trak.end, *b"edts", "edts").ok()?;
+    let elst = find_box(init, edts.body, edts.end, *b"elst", "elst").ok()?;
+    let body = &init[elst.body..elst.end];
+    // Version 1 with no flags, and one entry.
+    if be_u32(body, 0)? != 1 << 24 || be_u32(body, 4)? != 1 {
+        return None;
+    }
+    let duration_ms = be_u64(body, 8)?;
+    let media_time = be_u64(body, 16)?;
+    // The field is signed, and a negative media time presents nothing.
+    i64::try_from(media_time).ok()?;
+    Some(TrackEdit {
+        media_time,
+        duration_ms,
+    })
+}
+
 struct Found {
     start: usize,
     body: usize,
@@ -733,6 +783,140 @@ mod tests {
             out[moov.start..moov.start + 4].copy_from_slice(&size.to_be_bytes());
         }
         out
+    }
+
+    /// An init segment whose one track presents 5.5 s from half a second in.
+    fn edited() -> Vec<u8> {
+        let init = build_init_segment(&crate::init::tests::fake_sample_entry());
+        with_edit_list(&init, 45_000, 5_500).unwrap()
+    }
+
+    /// `init` with the bytes `bytes` written `at` bytes into the body of its
+    /// first `elst`.
+    fn with_elst_bytes(mut init: Vec<u8>, at: usize, bytes: &[u8]) -> Vec<u8> {
+        let body = box_offset(&init, *b"elst") + 8;
+        init[body + at..body + at + bytes.len()].copy_from_slice(bytes);
+        init
+    }
+
+    #[test]
+    fn the_edit_of_an_export_reads_back() {
+        let edit = TrackEdit {
+            media_time: 45_000,
+            duration_ms: 5_500,
+        };
+        assert_eq!(first_edit(&edited()), Some(edit));
+    }
+
+    #[test]
+    fn the_edit_read_is_that_of_the_first_track() {
+        let entry = crate::init::tests::fake_sample_entry();
+        let init = crate::init::build_av_init_segment(&entry, &entry);
+        let picture = TrackEdit {
+            media_time: 86_317,
+            duration_ms: 59_999,
+        };
+        let sound = TrackEdit {
+            media_time: 0,
+            duration_ms: 60_001,
+        };
+        let export = with_edit_lists(&init, &[picture, sound]).unwrap();
+        assert_eq!(first_edit(&export), Some(picture));
+    }
+
+    #[test]
+    fn an_init_segment_without_an_edit_list_has_no_edit() {
+        let init = build_init_segment(&crate::init::tests::fake_sample_entry());
+        assert_eq!(first_edit(&init), None);
+    }
+
+    #[test]
+    fn a_first_track_without_an_edit_list_has_no_edit_though_a_later_track_has_one() {
+        let entry = crate::init::tests::fake_sample_entry();
+        let init = crate::init::build_av_init_segment(&entry, &entry);
+        let edit = TrackEdit {
+            media_time: 0,
+            duration_ms: 5_500,
+        };
+        // The box of the first edit list is renamed, so the second track
+        // alone has one.
+        let mut export = with_edit_lists(&init, &[edit, edit]).unwrap();
+        let first = box_offset(&export, *b"edts") + 4;
+        export[first..first + 4].copy_from_slice(b"free");
+        assert_eq!(count_of(&export, *b"edts"), 1);
+        assert_eq!(first_edit(&export), None);
+    }
+
+    /// How many times `kind` appears in `buf`.
+    fn count_of(buf: &[u8], kind: [u8; 4]) -> usize {
+        buf.windows(4).filter(|window| *window == kind).count()
+    }
+
+    /// A box with no body, as a writer may leave for padding, stands before
+    /// the track.
+    #[test]
+    fn an_empty_box_before_the_track_is_passed_over() {
+        let mut export = edited();
+        let moov = box_offset(&export, *b"moov");
+        let grown = be_u32(&export, moov).unwrap() + 8;
+        export[moov..moov + 4].copy_from_slice(&grown.to_be_bytes());
+        export.splice(moov + 8..moov + 8, *b"\0\0\0\x08free");
+        assert_eq!(
+            first_edit(&export).map(|edit| edit.duration_ms),
+            Some(5_500)
+        );
+    }
+
+    #[test]
+    fn no_bytes_have_no_edit() {
+        assert_eq!(first_edit(&[]), None);
+    }
+
+    #[test]
+    fn bytes_that_are_no_init_segment_have_no_edit() {
+        assert_eq!(first_edit(&[0xff; 64]), None);
+    }
+
+    #[test]
+    fn an_edit_list_of_version_0_is_no_edit() {
+        assert_eq!(first_edit(&with_elst_bytes(edited(), 0, &[0])), None);
+    }
+
+    #[test]
+    fn an_edit_list_of_two_entries_is_no_edit() {
+        let two = with_elst_bytes(edited(), 4, &2u32.to_be_bytes());
+        assert_eq!(first_edit(&two), None);
+    }
+
+    #[test]
+    fn an_edit_list_of_no_entry_is_no_edit() {
+        let none = with_elst_bytes(edited(), 4, &0u32.to_be_bytes());
+        assert_eq!(first_edit(&none), None);
+    }
+
+    #[test]
+    fn an_empty_edit_is_no_edit() {
+        // A media time of -1 presents nothing.
+        let empty = with_elst_bytes(edited(), 16, &u64::MAX.to_be_bytes());
+        assert_eq!(first_edit(&empty), None);
+    }
+
+    #[test]
+    fn the_longest_media_time_reads_back() {
+        let longest = with_elst_bytes(edited(), 16, &i64::MAX.to_be_bytes());
+        assert_eq!(
+            first_edit(&longest).map(|edit| edit.media_time),
+            Some(i64::MAX.cast_unsigned())
+        );
+    }
+
+    #[test]
+    fn an_init_segment_cut_inside_its_edit_list_has_no_edit() {
+        let whole = edited();
+        let body = box_offset(&whole, *b"elst") + 8;
+        for end in body..body + 24 {
+            assert_eq!(first_edit(&whole[..end]), None, "cut at {end}");
+        }
     }
 
     #[test]

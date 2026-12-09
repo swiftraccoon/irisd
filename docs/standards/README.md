@@ -10,7 +10,7 @@ Conventional Commits, Semantic Versioning) live in the reference pack under `.ru
 
 | Directory | Documents | License |
 |---|---|---|
-| `ietf/` | RFC 2326 (RTSP 1.0), RFC 3550 (RTP), RFC 3551 (the audio and video RTP profile: L16, PCMA), RFC 3640 (MPEG-4 elementary streams over RTP, the `mpeg4-generic` payload of AAC), RFC 7798 (HEVC RTP payload), RFC 8216 (HLS) and draft-pantos-hls-rfc8216bis-22, RFC 6381 (codecs parameter), RFC 6455 (WebSocket), RFC 1918 (the private IPv4 address ranges), RFC 6598 (the shared IPv4 address range) | IETF Trust |
+| `ietf/` | RFC 2326 (RTSP 1.0), RFC 3550 (RTP), RFC 3551 (the audio and video RTP profile: L16, PCMA), RFC 3640 (MPEG-4 elementary streams over RTP, the `mpeg4-generic` payload of AAC), RFC 7798 (HEVC RTP payload), RFC 8216 (HLS) and draft-pantos-hls-rfc8216bis-22, RFC 6381 (codecs parameter), RFC 6455 (WebSocket), RFC 9110 (HTTP semantics, for `Accept-Encoding` and `Content-Encoding`), RFC 1918 (the private IPv4 address ranges), RFC 6598 (the shared IPv4 address range) | IETF Trust |
 
 The files are the published text from `https://www.rfc-editor.org/rfc/rfcNNNN.txt` and
 `https://www.ietf.org/archive/id/draft-pantos-hls-rfc8216bis-22.txt`; a published RFC does

@@ -12,20 +12,40 @@ enum Reply: Sendable {
     case cutShort(status: Int, length: Int, body: Data)
     /// An answer whose body is sent in chunks, with no length declared.
     case chunked(status: Int, chunks: [Data])
+    /// An answer with the header lines `headers`, whose body is sent in chunks with no
+    /// length declared, and then ends as `ending` says.
+    case stream(status: Int, headers: [String], chunks: [Data], ending: Ending)
     /// No answer: the connection stays open and silent.
     case silence
+
+    /// How a streamed body ends.
+    enum Ending: Sendable {
+        /// The last chunk is sent and the connection closes: the body is whole.
+        case whole
+        /// The connection closes with no last chunk: the body ends early.
+        case cut
+        /// The connection stays open and sends no more.
+        case open
+        /// The connection is reset with no last chunk: the transfer breaks.
+        case reset
+    }
 }
 
 /// The heads of the requests a fixture received, which its connections share.
 private final class Heads: Sendable {
-    private let held = Mutex<[String]>([])
+    private let held = Mutex<(heads: [String], bodies: [Data])>(([], []))
 
     /// Each head, in order.
-    var all: [String] { held.withLock { $0 } }
+    var all: [String] { held.withLock { $0.heads } }
+    /// The body of each request, in order: empty for a request that declared none.
+    var bodies: [Data] { held.withLock { $0.bodies } }
 
-    /// Keeps `head` after the others.
-    func append(_ head: String) {
-        held.withLock { $0.append(head) }
+    /// Keeps `head` and `body` after the others.
+    func append(_ head: String, _ body: Data) {
+        held.withLock {
+            $0.heads.append(head)
+            $0.bodies.append(body)
+        }
     }
 }
 
@@ -44,6 +64,8 @@ final class FixtureServer: Sendable {
 
     /// The head of each request received, in order, as text.
     var heads: [String] { received.all }
+    /// The body of each request received, in order.
+    var bodies: [Data] { received.bodies }
 
     /// Starts a fixture that answers with `reply`, and returns once it listens.
     init(_ reply: Reply) async throws {
@@ -98,7 +120,16 @@ final class FixtureServer: Sendable {
             }
             // Each line of the head that is kept ends with a line break, the last one too.
             let head = String(decoding: held[..<end.lowerBound], as: UTF8.self) + "\r\n"
-            received.append(head)
+            // The body is read to the length the head declares before the answer is sent.
+            let declared = head.lowercased().split(separator: "\r\n")
+                .first { $0.hasPrefix("content-length:") }
+                .flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) }
+            let body = Data(held[end.upperBound...])
+            if body.count < declared ?? 0, !done {
+                read(connection, held: held, into: received, reply: reply)
+                return
+            }
+            received.append(head, body)
             answer(connection, with: reply)
         }
     }
@@ -110,6 +141,7 @@ final class FixtureServer: Sendable {
         let json = "Content-Type: application/json"
         var bytes = Data()
         let closes: Bool
+        var resets = false
         switch reply {
         case .answer(let status, let headers, let body):
             let lines = headers + ["Content-Length: \(body.count)", "Connection: close"]
@@ -130,13 +162,37 @@ final class FixtureServer: Sendable {
             }
             bytes += Data("0\r\n\r\n".utf8)
             closes = true
+        case .stream(let status, let headers, let chunks, let ending):
+            bytes = head(status, headers + ["Transfer-Encoding: chunked"])
+            for chunk in chunks {
+                bytes += Data("\(String(chunk.count, radix: 16))\r\n".utf8) + chunk
+                bytes += Data("\r\n".utf8)
+            }
+            if case .whole = ending {
+                bytes += Data("0\r\n\r\n".utf8)
+            }
+            switch ending {
+            case .whole, .cut:
+                closes = true
+            case .open:
+                closes = false
+            case .reset:
+                closes = false
+                resets = true
+            }
         case .silence:
             return
         }
+        let resetting = resets
         connection.send(
             content: bytes,
             completion: .contentProcessed { _ in
-                if closes {
+                if resetting {
+                    // The bytes sent reach the client before the reset does.
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
+                        connection.forceCancel()
+                    }
+                } else if closes {
                     connection.cancel()
                 }
             })

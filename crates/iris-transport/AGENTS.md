@@ -12,15 +12,15 @@ crate that depends on this one.
 - The crate's behaviour is the Linux viewer's: every request it sends, every log line, every
   reconnect. `iris-client` writes the texts of its refusals
   (`crates/iris-client/src/api/error.rs`), and this crate writes only those of the transport's
-  failures. Each failure it reports through `ClientError` (`Transport`, `Read`, `Reserve`) or
-  `ExportError` is one variant. The variant's text is the message the viewer shows, and a
-  failure the transport met is its source. Keep the texts byte for byte and `git grep` them
-  before a change.
+  failures. Each failure it reports through `ClientError` (`Transport`, `Read`, `Reserve`,
+  `Coded`) or `ExportError` is one variant. The variant's text is the message the viewer shows,
+  and a failure the transport met is its source. Keep the texts byte for byte and `git grep`
+  them before a change.
 - The viewer prints a failure through `anyhow` with `{:#}`: the message, then each source after
   a colon. `ClientError::Api` is `#[error(transparent)]`, so a refusal of `iris-client` has the
   text of its `ApiError` and that error's source. The error of a live session is private;
-  `failure_text` builds its text, the error and each source after a colon, as `anyhow` writes a
-  chain.
+  `failure_text` builds its text, the error and each source whose text the gathered text does
+  not end with, after a colon.
 - The requests, the statuses and limits of each call, and the checks of their answers belong to
   `iris-client` (`crates/iris-client/src/api/`). A change of what a call sends or accepts
   belongs there and in its tests, not here.
@@ -35,9 +35,12 @@ crate that depends on this one.
   §3).
 - The client reads a body as `HttpRequest::body_to_read` says, along one path for every call
   (`Client::fetch`). A refusal's message that fails to arrive is dropped and the refusal stands.
-  A value that fails to arrive fails the call with `ClientError::Read`. An export's body stays
-  unread until its head passes, and then streams to the file. The client follows no redirect,
-  so an answer's final URL is the request's.
+  An answer whose `Content-Encoding` field names a coding other than `identity` fails a value's
+  call with `ClientError::Coded`, before its body is read, and a coded refusal keeps its status
+  without its message. A coded export fails after the check of its head, before its temporary is
+  created. A value that fails to arrive fails the call with `ClientError::Read`. An export's body
+  stays unread until its head passes, and then streams to the file. The client follows no
+  redirect, so an answer's final URL is the request's.
 - An export writes only an exclusive temporary beside its destination (`.irisd-export-`, 32
   random hexadecimal digits, and `.tmp`). It renames the temporary over the destination once
   the file is whole and synced. A name already taken is tried again under another, up to 16
@@ -65,11 +68,19 @@ crate that depends on this one.
 - The feed loop (`Feed::run`) follows the `live::Reconnect` of `iris-client`
   (`crates/iris-client/src/live/reconnect.rs`). It calls `delivered()` when its sink took a
   fragment, and then `after()` with how the session ended. It announces `FeedEvent::Live` once
-  the next session's sink takes its first fragment while `is_backing_off()` is true. A change of
-  the policy belongs in `iris-client`.
+  the next session's sink takes its first fragment while `is_backing_off()` is true, or after
+  it sent a `FeedEvent::Failed`. A change of the policy belongs in `iris-client`.
+- Each session's connection with its handshake and each wait for a message is bounded by
+  `iris_client::live::LIVE_SILENCE`. A session that hears nothing for it fails as
+  `SessionError::Silent`, which the loop hands to the policy as `SessionEnd::Failed`.
 - The tests `an_oversized_stream_backs_off_instead_of_reconnecting_every_two_seconds` and
   `an_audio_feed_the_daemon_does_not_have_ends` drive the loop through the policy, so a change
   of an answer changes what the viewer waits for and shows.
+- The tests `a_handshake_that_is_never_answered_fails_as_silent`,
+  `a_session_that_hears_nothing_after_its_handshake_fails_as_silent`,
+  `a_session_that_goes_silent_after_a_fragment_fails_as_silent`,
+  `messages_closer_than_the_limit_keep_a_session`, and
+  `a_silent_session_is_a_failed_one_to_the_feed` hold the limit against loopback servers.
 - The loop sends each `FeedEvent` with `send().await`, never `try_send`. The view clears its
   oversized state on `Live` alone, so a full channel makes the feed wait, and the session's
   reading with it, rather than lose an event. Every send races `cancel` (`deliver`, and the
@@ -87,7 +98,8 @@ crate that depends on this one.
 - The loop hands each ending to the policy once, as a `SessionEnd`, and logs it once. The line
   is "the camera has no live audio" when the policy stops the feed, and "live frame exceeds the
   message ceiling" for an `Oversized` end. Otherwise the session's outcome decides: "live feed
-  ended" for a closed session, and "live feed failed" for a failed or refused one.
+  ended" for a closed session, and "live feed failed" for a failed or refused one. A failed or
+  refused session sends `Failed` with the text of its line before the restart.
 - The feed's lines carry the target `iris_transport::feed` and the feed's `camera`, with the
   texts the viewer logs. `a_closed_session_logs_its_line`,
   `a_frame_above_the_ceiling_logs_its_line`, `an_audio_feed_that_ends_logs_its_line`, and
@@ -118,6 +130,17 @@ crate that depends on this one.
 - `Bearer` redacts the token in `Debug` and has no `Display`, and the text of `BearerError`
   holds no part of the token. `Client` and `Feed` keep the `Bearer` they are given and redact it
   in `Debug` too.
+- A failure's text names no URL of its request. Every `reqwest::Error` kept as a source passes
+  through `without_url()` first: in `Client::send` (`ClientError::Transport`), in
+  `read_body_limited` (`ClientError::Read`), and in the read of an export's body
+  (`ExportError::Read`). `a_request_that_does_not_travel_names_no_url` holds the first. An error
+  of a body read carries no URL in the version of reqwest that the lockfile holds, so
+  `an_answer_that_ends_early_names_no_url` and `an_export_cut_short_names_no_url` pass with or
+  without the other two calls. Keep the calls, which hold the rule against a later version. The
+  `Debug` of `ClientError` is written by hand and shows each source by its text, because the
+  `Debug` of the connect error under a `reqwest::Error` names the socket address. The transport
+  removes the URL alone: a failure of a TLS handshake keeps the words of the platform's verifier,
+  which can name the subject of the certificate that the server presented.
 
 ## Where things are
 
@@ -184,7 +207,8 @@ refusal of each of three playlists in the viewer's log.
   "certificate is not trusted: -67843"; the code is `errSecNotTrusted`. The test therefore pins
   the Linux reason on Linux alone.
 - `{:#}` of a `thiserror` error is its `Display` alone; the chain a viewer shows comes from the
-  `{:#}` of `anyhow` or from walking `source()`, as `failure_text` does.
+  `{:#}` of `anyhow` or from walking `source()`. `failure_text` walks it too, leaving out a
+  source the text already ends with.
 
 ## Related documents
 

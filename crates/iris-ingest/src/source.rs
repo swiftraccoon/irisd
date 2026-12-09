@@ -60,8 +60,9 @@ pub struct IngestOptions {
     pub max_fragment: MediaTicks,
     /// How frame durations are derived.
     pub timestamp_mode: TimestampMode,
-    /// A session that delivers no RTSP data, neither frames nor RTCP, for this
-    /// long is torn down and reconnected.
+    /// A session that delivers no video frame for this long is torn down and
+    /// reconnected, whatever else arrives; before its first video frame the
+    /// limit counts from the moment its read loop starts.
     pub inactivity_timeout: Duration,
     /// Timestamp jumps longer than this end the session (whole seconds, at
     /// least one).

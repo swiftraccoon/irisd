@@ -25,6 +25,8 @@ adapts a shape that UniFFI cannot export, and it fixes the plain-HTTP policy of 
   main stream, the sub stream, or the audio.
 - `live_message_bytes()` — the most bytes of one message of a live feed, `LIVE_MESSAGE_BYTES`
   of `iris-client`, which the transport of the viewer sets as its limit.
+- `live_silence()` — the longest a live session waits for anything to arrive, `LIVE_SILENCE`
+  of `iris-client`. Swift ends a session as failed when nothing arrives for it.
 - `LiveDecoder` — the live decoder of `iris-client` behind a lock. `decode(message)` reads one
   message of a feed, which crosses without a copy, and gives a `LiveItem`: the `LiveConfig` of
   an init segment, or the `LiveSample` of a fragment. `reset()` forgets the configuration as a
@@ -49,6 +51,8 @@ adapts a shape that UniFFI cannot export, and it fixes the plain-HTTP policy of 
   of the feeds move: the offset of each in nanoseconds, and an `Engagement` that says whether
   the mapping comes into force with it. `restart(feed)` starts a feed over as its session
   opens again. The media time of a fragment is the decode time of its `LiveSample`.
+  `SoundClock::new()` holds the picture from the first fragment of the sound on, and
+  `SoundClock::holding_picture()` from the first fragment of the picture.
 - `TimeWindow` — a time window `[from, to)` of a recording, the window of `iris-client`
   behind an object. It is made from two counts of microseconds since the Unix epoch, and a
   window the API does not take is refused as it is made. A wall-clock time crosses as that
@@ -56,9 +60,12 @@ adapts a shape that UniFFI cannot export, and it fixes the plain-HTTP policy of 
 - `ApiOrigin::segments(camera, kind, window)` and `check_segments(head, body, window)` — the
   request of the spans a stream recorded in a window, and the check of its answer. The check
   gives each `Segment`: its start, its end, and whether the daemon has closed its file.
-- `ApiOrigin::events(camera, window, limit)` and `check_events(head, body, window, limit)` —
-  the request of a page of the events of a camera in a window, and the check of its answer.
-  The check gives each `EventRecord`: its id, its `EventKind`, its time, and until when its
+- `ApiOrigin::event_pages(camera, window)` and `EventPages` — the pages of the events of a
+  camera in a window. `EventPages::request()` gives the request of the next page, and
+  `answer()` takes its answer. `events()` gives the events read so far, and
+  `reached_limit()` says whether the list stopped at the most events of a window that
+  `iris-client` reads (`MAX_WINDOW_EVENTS`, 100,000), in pages of its `EVENT_PAGE` (2,000).
+  The pages give each `EventRecord`: its id, its `EventKind`, its time, and until when its
   footage is kept. `event_label(kind)` gives the text a viewer shows for a kind.
 - `ApiOrigin::vod_playlist(camera, kind, window)` and `check_vod_playlist(head, body, window)`
   — the request of the VOD playlist of a stream for a window, and the check of its answer.
@@ -74,10 +81,55 @@ adapts a shape that UniFFI cannot export, and it fixes the plain-HTTP policy of 
   wall-clock time to a position of the playlist in microseconds and back, and finds the
   event nearest a time. On a bar of a width it gives the x of a time and the time at an x.
   It gives the extent of each span as a `SpanExtent`, the x of each event, and the x of each
-  tick.
+  tick. `extent(from, to, width)` gives the extent of any range, held to the window, for the
+  range between two export marks.
+- `export_window(mark_in, mark_out)` — the range of an export from the two marks a person
+  sets, as a `TimeWindow`. There is none unless both are set and the out mark is after the in
+  mark. Marks over seven days apart are refused with the text to show.
+- `ApiOrigin::export(camera, kind, window)` and `ApiOrigin::check_export(head, body)` — the
+  request of the MP4 export of a window and the check of its answer. The check reads the
+  head alone: 200 and `video/mp4`. The body of an answer that passes is the file.
+  `export_name(camera, kind, from)` gives the name of the file.
+- `check_export_file(path)` — whether the file at a path is a whole export of a picture, by
+  `export_file::check` of `iris-client`. The binding opens the file and scans it with
+  `iris-mp4`, every checksum verified. It is the one place the crate reads a file. A system
+  can end a download without an error on a body the daemon cut short
+  (`docs/research/15-apple-clients.md` §3.11), so a viewer keeps a file once this passes.
+- `ApiOrigin::retain_event(id, until)` and `ApiOrigin::check_retain_event(head, body, id)` —
+  the request that keeps the footage around an event until a time, or releases it when
+  there is none, and the check of its answer. The check gives the event as the daemon lists
+  it after. The request has a body, which `HttpRequest::body` gives. `Timeline::events` gives
+  the events of a timeline, and `Timeline::replacing(event)` the timeline with that event
+  in place of the one with its id.
+- `ApiOrigin::discover(wait_ms)` and `ApiOrigin::check_discover(head, body)` — the request
+  of the cameras that a WS-Discovery probe of the daemon finds, and the check of its
+  answer, which gives each as a `DiscoveredDevice`. A device holds no credential.
+- `ApiOrigin::stream_urls(fields, rtsp_url, password)` and `check_stream_urls(head, body)` —
+  the lookup of the stream URLs of one camera, from the lookup part of the form as typed,
+  and the check of its answer. The check gives a `StreamProfiles` object: `names()`, and the
+  `main_url()` and `sub_url()` that fill the form.
+- `ApiOrigin::add_camera(fields, rtsp_url, sub_url, password)` and
+  `check_add_camera(head, body, id)` — the request that adds a camera, from the form as
+  typed, and the check of its answer, which gives the `Camera`.
+  `ApiOrigin::remove_camera(camera)` and `check_remove_camera(head, body)` remove one that
+  the API added. The rules of both forms are `iris_client::forms`, and a form that breaks
+  one is refused as `ClientError::Form` with the words of the rule.
+- `LookupFields` and `CameraFields` — the two forms as records, without what may be a
+  secret. A password and a stream URL are arguments of a function and fields of no record,
+  since a generated Swift struct prints each field. They reach the body of a request, whose
+  `Debug` output shows its length alone. A profile of an answer stays behind
+  `StreamProfiles`, whose `Debug` output redacts the query of each URL.
+- `device_label(device)` and `port_for_scheme(port, scheme)` — the label of a discovered
+  camera, and the port of a device service after its `DeviceScheme` changes.
+- `thumbnail_times(window, segments, slots)` — the slots of a strip of thumbnails that show
+  a recording, each a `ThumbnailSlot` with its number and its time.
+  `ApiOrigin::keyframe(camera, kind, time)` and `ApiOrigin::check_keyframe(head, body)` are
+  the request of the keyframe a thumbnail is made from and the check of its answer. The
+  check says whether the body is the keyframe, or nothing is recorded there.
 - `ClientError` — a refusal of `iris-client` as Swift takes it, with the text to show. The
   text holds the text of each source below the error, joined by a colon and a space. A status
-  the daemon refused with keeps its number.
+  the daemon refused with keeps its number. A file that is not whole, or cannot be read, is
+  the variant `File`. A form that breaks a rule of `iris-client` is the variant `Form`.
 - The binary `uniffi-bindgen-swift`, behind the feature `bindgen` — the Swift generator of
   UniFFI, built at the release the library is built with.
 

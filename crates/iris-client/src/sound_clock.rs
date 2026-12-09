@@ -20,7 +20,8 @@
 //! running time of its arrival, and puts in force each [`Placement`] it
 //! returns. The first comes with the sound's first fragment: until then the
 //! picture is not held, so a camera without sound shows its picture as it is
-//! decoded.
+//! decoded. A clock made by [`SoundClock::holding_picture`] holds the picture
+//! from the picture's first fragment instead.
 //!
 //! # Example
 //!
@@ -86,8 +87,8 @@ const NANOS_PER_SECOND: i64 = 1_000_000_000;
 pub enum Medium {
     /// The camera's picture, whose offset is [`Placement::video_offset_ns`].
     Video,
-    /// The camera's sound, whose first fragment engages the clock; its offset
-    /// is [`Placement::audio_offset_ns`].
+    /// The camera's sound, whose first fragment engages a clock that does not
+    /// hold the picture; its offset is [`Placement::audio_offset_ns`].
     Audio,
 }
 
@@ -128,19 +129,25 @@ pub enum Engagement {
     /// moves its offsets.
     Unchanged,
     /// The sound's first fragment: the mapping comes into force with this
-    /// placement, and the picture is held from here on.
+    /// placement, and the picture is held from here on. In a clock that
+    /// holds the picture ([`SoundClock::holding_picture`]) it is the first
+    /// fragment of either feed.
     Engaged,
 }
 
 /// The placement of one camera's picture and sound on one clock: the least
-/// delay of each feed, the offsets applied, and whether they are in force,
-/// which they are from the sound's first fragment on. The example of the
-/// [module](self) places a camera's two feeds with one.
+/// delay of each feed, the offsets applied, and whether they are in force.
+/// They are in force from the sound's first fragment on, or from the first
+/// fragment of either feed in a clock that holds the picture. The example of
+/// the [module](self) places a camera's two feeds with one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SoundClock {
     anchors: Anchors,
-    /// Whether the mapping is in force: from the sound's first fragment.
+    /// Whether the mapping is in force: from the sound's first fragment, or
+    /// from the picture's in a clock that holds the picture.
     engaged: bool,
+    /// Whether the picture's first fragment puts the mapping in force.
+    holds_picture: bool,
 }
 
 impl SoundClock {
@@ -151,16 +158,55 @@ impl SoundClock {
         Self::default()
     }
 
+    /// A clock that has placed nothing and holds the picture from the
+    /// picture's first fragment, with sound or without: a view that shows
+    /// one camera alone. The picture is then paced evenly behind a keyframe,
+    /// whose frames arrive late (`docs/research/15-apple-clients.md` §3.19). The
+    /// sound's first fragment places the sound, and the mapping is in force
+    /// before it.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use iris_client::sound_clock::{Engagement, Medium, Placement, SoundClock};
+    /// use iris_core::time::MediaTicks;
+    ///
+    /// let mut clock = SoundClock::holding_picture();
+    /// // The picture's first fragment, 100 s into its run, arrives at 7 s
+    /// // and is placed half a second after its arrival.
+    /// let picture = MediaTicks::from_secs(100);
+    /// assert_eq!(
+    ///     clock.fragment(Medium::Video, picture, Duration::from_secs(7)),
+    ///     Some(Placement {
+    ///         video_offset_ns: Some(7_500_000_000),
+    ///         audio_offset_ns: None,
+    ///         engaged: Engagement::Engaged,
+    ///     })
+    /// );
+    /// ```
+    #[must_use]
+    pub fn holding_picture() -> Self {
+        Self {
+            holds_picture: true,
+            ..Self::default()
+        }
+    }
+
     /// Notes a fragment of `feed` whose media time is `media`, in its 90 kHz
     /// ticks, received at the running time `running`. Returns the offsets to
-    /// put in force, which the clock then takes as applied. On the sound's
-    /// first fragment it returns both feeds' offsets ([`Engagement::Engaged`]).
+    /// put in force, which the clock then takes as applied. On the fragment that
+    /// engages the clock it returns both feeds' offsets ([`Engagement::Engaged`]):
+    /// the sound's first, or the first of either feed in a clock that holds the
+    /// picture.
     /// After it, it returns both feeds' offsets whenever the mapping moves
     /// ([`Engagement::Unchanged`]). The mapping moves with every change of a
     /// feed's estimate in the feed's first [`DELAY`]. After that it moves when
     /// the estimate has left the feed's applied offset by more than 80 ms.
     /// Before the sound's first fragment the answer is `None`, however the
-    /// picture's estimate moves.
+    /// picture's estimate moves, unless the clock holds the picture
+    /// ([`SoundClock::holding_picture`]).
     ///
     /// The media time counts in nanoseconds rounded down. A media time below
     /// zero, and a media time or a running time whose nanoseconds pass
@@ -178,7 +224,7 @@ impl SoundClock {
         let moved = self.anchors.note(feed, media_ns, running_ns);
         let engaged = if self.engaged {
             Engagement::Unchanged
-        } else if feed == Medium::Audio {
+        } else if feed == Medium::Audio || self.holds_picture {
             self.engaged = true;
             Engagement::Engaged
         } else {
@@ -677,6 +723,90 @@ mod tests {
     #[test]
     fn the_picture_is_not_placed_until_sound_delivers() {
         assert_eq!(picture_alone(&mut SoundClock::new()), [None; 3]);
+    }
+
+    /// A clock that holds the picture places it by its fragments alone: half
+    /// a second after the first arrival, then with each move of its estimate.
+    #[test]
+    fn a_held_picture_is_placed_by_its_fragments_alone() {
+        assert_eq!(
+            picture_alone(&mut SoundClock::holding_picture()),
+            [
+                Some(placed(
+                    Some(7_500 * NANOS_PER_MS),
+                    None,
+                    Engagement::Engaged
+                )),
+                Some(placed(
+                    Some(7_490 * NANOS_PER_MS),
+                    None,
+                    Engagement::Unchanged
+                )),
+                Some(placed(
+                    Some(7_200 * NANOS_PER_MS),
+                    None,
+                    Engagement::Unchanged
+                )),
+            ]
+        );
+    }
+
+    /// Past its first half second a held picture keeps its place while its
+    /// estimate is within the threshold: here 50 ms less late at 7.65 s.
+    #[test]
+    fn a_held_picture_keeps_its_place_within_the_threshold() {
+        let mut clock = SoundClock::holding_picture();
+        let _ = clock.fragment(Medium::Video, media_ms(1_000_000), at_ms(7_000));
+        let near = clock.fragment(Medium::Video, media_ms(1_000_700), at_ms(7_650));
+        assert_eq!(near, None);
+    }
+
+    /// The sound of a held picture is placed with its first fragment, half a
+    /// second after it, and the mapping was in force before it.
+    #[test]
+    fn the_sound_of_a_held_picture_is_placed_with_its_first_fragment() {
+        let mut clock = SoundClock::holding_picture();
+        let _ = picture_alone(&mut clock);
+        assert_eq!(
+            clock.fragment(Medium::Audio, media_ms(5_000_000), at_ms(7_800)),
+            Some(placed(
+                Some(7_200 * NANOS_PER_MS),
+                Some(8_300 * NANOS_PER_MS),
+                Engagement::Unchanged
+            ))
+        );
+    }
+
+    /// A held picture that starts over is placed anew by its next fragment,
+    /// half a second after that arrival.
+    #[test]
+    fn a_held_picture_that_starts_over_is_placed_anew() {
+        let mut clock = SoundClock::holding_picture();
+        let _ = clock.fragment(Medium::Video, media_ms(1_000_000), at_ms(7_000));
+        clock.restart(Medium::Video);
+        assert_eq!(
+            clock.fragment(Medium::Video, media_ms(2_000), at_ms(9_000)),
+            Some(placed(
+                Some(9_500 * NANOS_PER_MS),
+                None,
+                Engagement::Unchanged
+            ))
+        );
+    }
+
+    /// The sound alone engages a clock that holds the picture, as it does
+    /// any clock, and the picture has no place until it has a fragment.
+    #[test]
+    fn the_sound_alone_engages_a_clock_that_holds_the_picture() {
+        let mut clock = SoundClock::holding_picture();
+        assert_eq!(
+            clock.fragment(Medium::Audio, media_ms(5_000_000), at_ms(7_800)),
+            Some(placed(
+                None,
+                Some(8_300 * NANOS_PER_MS),
+                Engagement::Engaged
+            ))
+        );
     }
 
     /// The sound's first fragment, 5,000 s into its run, at 7.8 s:

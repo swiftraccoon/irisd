@@ -64,24 +64,39 @@ struct ProbeDecision: Sendable {
 }
 
 /// A decision that events reach from the callbacks of a connection and from a timer, with the
-/// caller that waits for its answer.
-private final class Deciding: Sendable {
+/// caller that waits for its answer. An answer reached before the caller waits is kept for it.
+final class Deciding: Sendable {
     private struct State {
         var decision = ProbeDecision()
+        var result: ProbeResult?
         var waiter: CheckedContinuation<ProbeResult, Never>?
     }
 
     private let state = Mutex(State())
 
-    /// Keeps the caller that waits for the answer.
+    /// Keeps the caller that waits for the answer, or answers it at once when the decision
+    /// was reached before it waited.
     func begin(_ waiter: CheckedContinuation<ProbeResult, Never>) {
-        state.withLock { $0.waiter = waiter }
+        let decided: ProbeResult? = state.withLock { state in
+            if state.result == nil {
+                state.waiter = waiter
+            }
+            return state.result
+        }
+        if let decided {
+            waiter.resume(returning: decided)
+        }
     }
 
-    /// Hands `event` to the decision, and gives its first answer to the caller.
+    /// Hands `event` to the decision. Its first answer is kept, and given to the caller
+    /// that waits or to the one that waits later. An event after the answer changes nothing.
     func take(_ event: ProbeEvent) {
         let resume: (() -> Void)? = state.withLock { state in
-            guard let waiter = state.waiter, let result = state.decision.take(event) else {
+            guard state.result == nil, let result = state.decision.take(event) else {
+                return nil
+            }
+            state.result = result
+            guard let waiter = state.waiter else {
                 return nil
             }
             state.waiter = nil

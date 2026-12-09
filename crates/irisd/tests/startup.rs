@@ -9,6 +9,7 @@
 
 use std::fs;
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::ops::{Deref, DerefMut};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -40,7 +41,7 @@ fn notification_socket(dir: &Path) -> (UnixDatagram, PathBuf) {
     (socket, path)
 }
 
-fn spawn_daemon(config: &Path, notify_socket: &Path, log: &Path) -> Child {
+fn spawn_daemon(config: &Path, notify_socket: &Path, log: &Path) -> Daemon {
     spawn_daemon_with(config, notify_socket, log, &[], &[])
 }
 
@@ -52,19 +53,48 @@ fn spawn_daemon_with(
     log: &Path,
     extra_args: &[&str],
     extra_env: &[(&str, &str)],
-) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_irisd"))
-        .args(["run", "--no-sandbox", "--config"])
-        .arg(config)
-        .args(extra_args)
-        .env("NOTIFY_SOCKET", notify_socket)
-        .envs(extra_env.iter().copied())
-        .stdout(fs::File::create(log).unwrap())
-        .stderr(Stdio::from(
-            fs::OpenOptions::new().append(true).open(log).unwrap(),
-        ))
-        .spawn()
-        .unwrap()
+) -> Daemon {
+    Daemon(
+        Command::new(env!("CARGO_BIN_EXE_irisd"))
+            .args(["run", "--no-sandbox", "--config"])
+            .arg(config)
+            .args(extra_args)
+            .env("NOTIFY_SOCKET", notify_socket)
+            .envs(extra_env.iter().copied())
+            .stdout(fs::File::create(log).unwrap())
+            .stderr(Stdio::from(
+                fs::OpenOptions::new().append(true).open(log).unwrap(),
+            ))
+            .spawn()
+            .unwrap(),
+    )
+}
+
+/// The daemon child of a test: its `Drop` kills and waits for a child that
+/// has not exited, so a test that fails leaves no daemon behind.
+struct Daemon(Child);
+
+impl Deref for Daemon {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl DerefMut for Daemon {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if self.0.try_wait().unwrap_or(None).is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
 }
 
 fn send_sigterm(child: &Child) {

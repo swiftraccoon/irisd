@@ -7,6 +7,60 @@ protocol AudioSession: Sendable {
     func take()
     /// Gives the audio of the device back.
     func give()
+    /// Keeps the audio of the device quietly, beside the sound of other apps, for a picture
+    /// that may float: an iPhone floats none without it
+    /// (`docs/research/15-apple-clients.md` §3.14).
+    func hold()
+    /// Lets go of what `hold()` keeps.
+    func release()
+}
+
+/// Who holds the audio of the device: those that play sound, and those that keep it quietly
+/// for a picture that may float.
+struct AudioHolds: Equatable, Sendable {
+    /// What the audio session of the device should be.
+    enum Wanted: Equatable, Sendable {
+        /// Nobody holds it.
+        case inactive
+        /// Somebody keeps it quietly and nobody plays: it mixes with the sound of other apps.
+        case quiet
+        /// Somebody plays sound.
+        case playing
+    }
+
+    private var playing = 0
+    private var quiet = 0
+
+    /// What the session should be.
+    var wanted: Wanted {
+        if playing > 0 {
+            .playing
+        } else if quiet > 0 {
+            .quiet
+        } else {
+            .inactive
+        }
+    }
+
+    /// A sound starts to play.
+    mutating func take() {
+        playing += 1
+    }
+
+    /// A sound stops. A stop that no start matches changes nothing.
+    mutating func give() {
+        playing = max(playing - 1, 0)
+    }
+
+    /// A picture that may float keeps the audio quietly.
+    mutating func hold() {
+        quiet += 1
+    }
+
+    /// A quiet hold is let go. One that no hold matches changes nothing.
+    mutating func release() {
+        quiet = max(quiet - 1, 0)
+    }
 }
 
 /// The sound of one live view: whether it is on, and the feed that plays it. The sound is

@@ -265,14 +265,16 @@ is not published and a frame that a step records twice is published twice, a fra
 the ring carries what is recorded (§5.3.4). The daemon registers that ring beside the main
 stream's.
 
-The fast-start cache begins at a sync frame and retains at most 600 frames and 64 MiB of
-payload. If either limit would be crossed, it releases that run and accepts no dependent
-frames until a later sync frame fits. Subscriber fan-out retains each frame once for all
-subscribers, with both the `capacity` frame limit and a 64 MiB aggregate payload limit per
-stream; it retains no fan-out payload when no subscribers exist. Eviction produces
-`LiveError::Lagged`, after which that subscription discards dependent frames and returns the
-next sync frame. The fast-start and fan-out windows hold shared `Bytes`, so overlapping
-frames do not duplicate their payload allocation.
+The fast-start cache begins at a sync frame and retains at most 600 frames and 64 MiB of payload. If
+either limit would be crossed, it releases that run and accepts no dependent frames until a later
+sync frame fits. The cache is replayed to a session only while its newest frame is at most 5 seconds
+old (`RECENT_AGE`), so a stall leaves it unreplayed and a stream that is well loses nothing
+(`docs/research/15-apple-clients.md` §3.22). Subscriber fan-out retains each frame once for all
+subscribers, with both the `capacity` frame limit and a 64 MiB aggregate payload limit per stream;
+it retains no fan-out payload when no subscribers exist. Eviction produces `LiveError::Lagged`,
+after which that subscription discards dependent frames and returns the next sync frame. The
+fast-start and fan-out windows hold shared `Bytes`, so overlapping frames do not duplicate their
+payload allocation.
 
 ## `iris-events`
 

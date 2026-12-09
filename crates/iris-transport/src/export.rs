@@ -39,8 +39,9 @@ pub(super) const EXPORT_SPACE_CHECK_BYTES: u64 = 64 << 20;
 #[non_exhaustive]
 pub enum ExportError {
     /// The request or the head of its answer did not travel
-    /// ([`ClientError::Transport`]), or `iris-client` refused the answer
-    /// ([`ClientError::Api`]). The text and the source are those of the
+    /// ([`ClientError::Transport`]), `iris-client` refused the answer
+    /// ([`ClientError::Api`]), or the answer carries a content coding
+    /// ([`ClientError::Coded`]). The text and the source are those of the
     /// [`ClientError`].
     #[error(transparent)]
     Client(#[from] ClientError),
@@ -91,7 +92,8 @@ pub enum ExportError {
     /// The destination filesystem's free space could not be read.
     #[error("reading the export filesystem's free space")]
     FreeSpace(#[source] io::Error),
-    /// The export's body failed to arrive.
+    /// The export's body failed to arrive. The source never names the URL of
+    /// the request.
     #[error("reading the export")]
     Read(#[source] reqwest::Error),
     /// The temporary could not be written.
@@ -281,6 +283,12 @@ impl Client {
         let request = self.origin().export(camera, kind, window);
         let received = self.fetch(&request).await?;
         answer::export(self.origin(), &received.answer())?;
+        if received.coded {
+            return Err(ClientError::Coded {
+                call: request.call(),
+            }
+            .into());
+        }
         let mut temporary = ExportTemporary::create(path).await?;
         // `HttpRequest::body_to_read` leaves an export's body unread, and
         // the file receives it here, once the head has passed its check.
@@ -312,7 +320,7 @@ impl Client {
         let mut stream = response.bytes_stream();
         let mut written = 0u64;
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(ExportError::Read)?;
+            let chunk = chunk.map_err(|source| ExportError::Read(source.without_url()))?;
             temporary
                 .file()
                 .write_all(&chunk)
@@ -518,7 +526,7 @@ impl Drop for Removal {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::error::Error as _;
+    use std::error::Error;
     use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
     use std::sync::mpsc::{self, Sender};
     use std::sync::{Arc, Mutex};
@@ -532,7 +540,7 @@ mod tests {
     use axum::response::Response;
     use axum::{Router, routing};
     use futures::stream;
-    use iris_client::api::Rule;
+    use iris_client::api::{Call, Rule};
     use iris_client::origin::{ApiOrigin, PlainHttp};
     use tokio::runtime::{Builder, Runtime};
     use tokio::task::JoinHandle;
@@ -702,6 +710,85 @@ mod tests {
             );
             server.abort();
         }
+    }
+
+    /// An export answered with `content-encoding: gzip` though the request
+    /// asks for no content coding fails the download as a coded answer, with
+    /// the destination as it was and no temporary left.
+    #[tokio::test]
+    async fn an_export_in_a_coding_not_asked_for_fails_the_download() {
+        let route = || async {
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "video/mp4"),
+                    (header::CONTENT_ENCODING, "gzip"),
+                ],
+                Bytes::from_static(&fixture::GZIPPED_CAMERAS),
+            )
+        };
+        let (base, server) = fixture::serve(
+            Router::new().route("/api/cameras/{camera}/export.mp4", routing::get(route)),
+        )
+        .await;
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("recording.mp4");
+        std::fs::write(&destination, SENTINEL).unwrap();
+        let error = export_case(&spacious_client(base), 0, &destination)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ExportError::Client(ClientError::Coded { call: Call::Export })
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the answer to requesting the export is in a content coding"
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), SENTINEL);
+        assert_eq!(export_temporaries(directory.path()), Vec::<PathBuf>::new());
+        server.abort();
+    }
+
+    /// An export answered with `content-encoding: gzip` and a content type
+    /// the check refuses fails with the refusal of the check, not as coded.
+    #[tokio::test]
+    async fn a_coded_export_that_the_check_refuses_fails_with_the_refusal_of_the_check() {
+        let route = || async {
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "text/plain"),
+                    (header::CONTENT_ENCODING, "gzip"),
+                ],
+                "not an mp4",
+            )
+        };
+        let (base, server) = fixture::serve(
+            Router::new().route("/api/cameras/{camera}/export.mp4", routing::get(route)),
+        )
+        .await;
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("recording.mp4");
+        std::fs::write(&destination, SENTINEL).unwrap();
+        let error = export_case(&spacious_client(base), 0, &destination)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ExportError::Client(ClientError::Api(ApiError::ContentType {
+                    expected: "video/mp4",
+                    ..
+                }))
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.to_string(), "response is not video/mp4");
+        server.abort();
     }
 
     #[tokio::test]
@@ -1519,6 +1606,39 @@ mod tests {
             assert_eq!(error.to_string(), text, "from {from}");
             server.abort();
         }
+    }
+
+    /// Every text of the chain of `error`: the `Display` and the `Debug` of
+    /// the error and of each source, joined, so that a test reads all of what
+    /// a failure says.
+    fn chain_text(error: &dyn Error) -> String {
+        let mut texts = vec![format!("{error} {error:?}")];
+        let mut source = error.source();
+        while let Some(cause) = source {
+            texts.push(format!("{cause} {cause:?}"));
+            source = cause.source();
+        }
+        texts.join(" ")
+    }
+
+    /// An export cut short names no URL: neither the address nor the port of
+    /// the origin, nor the path it asked for, appears anywhere in the
+    /// failure's chain.
+    #[tokio::test]
+    async fn an_export_cut_short_names_no_url() {
+        let (client, server) = stopping_client(CUT_SHORT).await;
+        let port = client.origin().url().port().unwrap().to_string();
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("recording.mp4");
+        let error = export_case(&client, CUT_SHORT, &destination)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ExportError::Read(_)), "{error:?}");
+        let text = chain_text(&error);
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        assert!(!text.contains(&port), "{text}");
+        assert!(!text.contains("/api/cameras/cam1/export.mp4"), "{text}");
+        server.abort();
     }
 
     #[tokio::test]

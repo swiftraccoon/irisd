@@ -248,10 +248,32 @@ before deletion, start-up reconciliation (deletion intents, recovery, adoption, 
 walk, heartbeat cadence), the self-check comparison and its cancellation, the process sampler
 parsers, and the offline subcommands' argument checks. `tests/startup.rs` runs the binary:
 readiness only after the listener binds, an occupied port, invalid periods, no sources, and a
-signal right after readiness. Recording end to end is measured rather than tested: live cameras
-over hours and the systemd soak in `docs/research/11-multi-camera-results.md`, kill
-and recovery in `10-phase2-results.md`, and CPU per megabit against replayed cameras in
-`12-ingest-cost.md`.
+signal right after readiness. `tests/recording.rs` records a synthetic camera served by the replay
+server and lists the open recording through the API. It seals the recording on SIGTERM with a file
+that scans clean and a catalog row that matches it. `tests/viewer.rs` starts the daemon binary
+over a synthetic camera served by the replay server and reads it through `iris-transport`. It
+reads the camera list, the segments, the events, the playlist, a keyframe, a live feed, and an
+export, checks every answer, and stops the daemon on SIGTERM. `tests/viewer.rs` holds a second
+test that provisions a camera. It adds one through `iris-transport`, finds it in the camera list
+marked as provisioned, sees the daemon record it, requires the daemon's refusals as errors of
+the transport, and removes the camera. A third test writes an event into the catalog the daemon
+opens and, through `iris-transport`, lists it as not kept. It keeps the event until a year ahead,
+releases it, and requires the daemon's refusal for an event that does not exist. A fourth test
+stalls the synthetic camera after five seconds and opens a live session six seconds into the
+stall; the session gets no sample, since `RECENT_AGE` of `iris-ingest` is five seconds. A fifth
+test runs feeds of `iris-transport` and requires seven endings: a well session, a wrong bearer, no
+bearer, an absent stream, the sound of a camera that records none, a seventeenth session, and
+SIGTERM. A sixth test starts a daemon whose configuration enables no provisioning and
+requires its 403 for an add, a removal, a discovery, and a stream lookup. A seventh test runs
+the daemon over a camera whose sync frame holds more than a live message, and the feed tells
+its view `Oversized` and then `Restart`. An eighth test admits sixty-four live sessions across
+four recorded streams, refuses the sixty-fifth with 503, and admits it once one ends. A ninth
+test runs the daemon over a camera of twelve-second keyframes: a session plays longer than a
+keyframe interval with no failed session, and a second session joining between keyframes plays
+within two seconds. Recording from live cameras over hours is measured rather than tested: the
+systemd soak in
+`docs/research/11-multi-camera-results.md`, kill and recovery in `10-phase2-results.md`, and CPU
+per megabit against replayed cameras in `12-ingest-cost.md`.
 
 ## Further reading
 

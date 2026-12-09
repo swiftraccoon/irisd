@@ -13,9 +13,11 @@ fault-tested without hardware: cost measurements, chaos runs, and the integratio
   to 30, a 60-second loop); `--listen` (default `127.0.0.1:8554`; an address outside
   loopback also needs `--allow-remote`), `--max-connections N` (default 256), `--mtu`,
   `--once`, `--burst` or `--pace` (not both), `--drop-every N` (N at least 1),
-  `--stall-after DURATION`, `--stall-for DURATION`, `--base-rtp TICKS` (the RTP timestamp of
-  each session's first frame, to put the 32-bit wrap inside a stream). A duration is a
-  number with its unit, as `iris_core::duration::parse_duration` reads it: `30s`, `10m`.
+  `--stall-after DURATION`, `--stall-for DURATION`, `--stall-reports` (sender reports go on
+  through the stall), `--stall-sound` (sound goes on through the stall), `--base-rtp TICKS`
+  (the RTP timestamp of each session's first frame, to put the 32-bit wrap inside a stream). A
+  duration is a number with its unit, as `iris_core::duration::parse_duration` reads it: `30s`,
+  `10m`.
   `Options` also offers
   a synthetic AAC stream (`audio_sample_rate`): a second media section, `trackID=1`, set up
   after the video in the same session, with one frame of known bytes
@@ -85,9 +87,11 @@ the two-mode recording test in `iris-ingest` do.
 - A dropped packet (`--drop-every`) is simply not sent and keeps its sequence number, as a
   packet lost on the network does; a stall (`--stall-after`) pauses
   once and then sends the paused frames in a burst with their original timestamps, as a
-  network stall would deliver them. Sender reports sample wall and RTP clocks at the same
-  instant unless `Clocks::late_reports` sets them behind; this does not change the intentional
-  catch-up burst.
+  network stall would deliver them. With `--stall-reports`, the sender reports go on through
+  the stall, as from a camera whose picture stops while its session lives. With `--stall-sound`,
+  the sound goes on through the stall, as from a camera whose picture alone stops. Sender
+  reports sample wall and RTP clocks at the same instant unless `Clocks::late_reports` sets them
+  behind; this does not change the intentional catch-up burst.
 - Only TCP interleaved transport is accepted (`SETUP` without it gets `461`); there is no
   authentication, so the binary refuses a `--listen` address outside loopback unless
   `--allow-remote` accepts serving every mount to whoever connects. At most

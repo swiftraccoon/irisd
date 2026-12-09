@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use iris_core::id::StreamKey;
@@ -21,6 +22,14 @@ use tokio::sync::Notify;
 const MAX_RECENT_FRAMES: usize = 600;
 /// Most payload retained for fast-start replay by one stream.
 const MAX_RECENT_PAYLOAD_BYTES: usize = 64 * 1_024 * 1_024;
+
+/// The longest the fast-start cache stays replayable after its last frame.
+///
+/// A camera that stalls leaves its last frames in the cache, and a session
+/// opened during the stall waits for the next frame instead of being sent
+/// them as if they were live. A stream that is well publishes a frame many
+/// times a second, so the limit withholds nothing from it.
+pub const RECENT_AGE: Duration = Duration::from_secs(5);
 /// Most payload retained for slow live subscribers by one stream.
 const MAX_FANOUT_PAYLOAD_BYTES: usize = 64 * 1_024 * 1_024;
 
@@ -81,6 +90,7 @@ struct QueuedFrame {
 struct Shared {
     init: Option<Bytes>,
     recent: Vec<Arc<LiveFrame>>,
+    recent_at: Option<Instant>,
     recent_payload_bytes: usize,
     fanout: VecDeque<QueuedFrame>,
     fanout_payload_bytes: usize,
@@ -94,6 +104,7 @@ struct Shared {
 impl Shared {
     fn clear_recent(&mut self) {
         self.recent.clear();
+        self.recent_at = None;
         self.recent_payload_bytes = 0;
     }
 
@@ -165,6 +176,7 @@ impl LiveRing {
                 shared: Mutex::new(Shared {
                     init: None,
                     recent: Vec::new(),
+                    recent_at: None,
                     recent_payload_bytes: 0,
                     fanout: VecDeque::new(),
                     fanout_payload_bytes: 0,
@@ -204,14 +216,28 @@ impl LiveRing {
     }
 
     /// Frames since the last sync frame, oldest first; empty before the first
-    /// sync frame or when the run since it exceeded the replay limit.
+    /// sync frame, when the run since it exceeded the replay limit, or when its
+    /// newest frame is older than [`RECENT_AGE`].
     #[must_use]
     pub fn recent_from_sync(&self) -> Vec<Arc<LiveFrame>> {
+        self.recent_from_sync_at(Instant::now())
+    }
+
+    fn recent_from_sync_at(&self, now: Instant) -> Vec<Arc<LiveFrame>> {
         self.inner
             .shared
             .lock()
             .ok()
-            .map(|shared| shared.recent.clone())
+            .map(|shared| {
+                let replayable = shared
+                    .recent_at
+                    .is_none_or(|at| now.saturating_duration_since(at) <= RECENT_AGE);
+                if replayable {
+                    shared.recent.clone()
+                } else {
+                    Vec::new()
+                }
+            })
             .unwrap_or_default()
     }
 
@@ -232,11 +258,11 @@ impl LiveRing {
     }
 
     /// Publishes a frame to every subscriber and to the fast-start buffer.
-    #[expect(
-        clippy::missing_panics_doc,
-        reason = "the expect pops only while the queue holds an earlier frame"
-    )]
     pub fn publish(&self, frame: Arc<LiveFrame>) {
+        self.publish_at(frame, Instant::now());
+    }
+
+    fn publish_at(&self, frame: Arc<LiveFrame>, at: Instant) {
         if let Ok(mut shared) = self.inner.shared.lock() {
             if frame.is_sync {
                 shared.clear_recent();
@@ -249,6 +275,7 @@ impl LiveRing {
                     {
                         shared.recent_payload_bytes = bytes;
                         shared.recent.push(Arc::clone(&frame));
+                        shared.recent_at = Some(at);
                     }
                     _ => shared.clear_recent(),
                 }
@@ -377,7 +404,7 @@ mod tests {
         sized_frame(index, is_sync, 6)
     }
 
-    fn sized_frame(index: u64, is_sync: bool, payload_len: usize) -> Arc<LiveFrame> {
+    fn frame_from_bytes(index: u64, is_sync: bool, data: Bytes) -> Arc<LiveFrame> {
         Arc::new(LiveFrame {
             key: StreamKey {
                 camera: CameraId::try_new("cam1").unwrap(),
@@ -389,12 +416,16 @@ mod tests {
                 704,
                 480,
             )),
-            data: Bytes::from(vec![index as u8; payload_len]),
+            data,
             duration: 3000,
             is_sync,
             decode_time: index * 3000,
             wall: WallUs::new(1_000_000 + index as i64 * 33_333),
         })
+    }
+
+    fn sized_frame(index: u64, is_sync: bool, payload_len: usize) -> Arc<LiveFrame> {
+        frame_from_bytes(index, is_sync, Bytes::from(vec![index as u8; payload_len]))
     }
 
     #[tokio::test]
@@ -570,5 +601,264 @@ mod tests {
         let other = ring.clone();
         other.set_init_segment(Bytes::from_static(b"two"));
         assert_eq!(ring.init_segment().as_deref(), Some(&b"two"[..]));
+    }
+
+    #[test]
+    fn a_run_older_than_the_limit_is_not_replayed() {
+        let ring = LiveRing::new(8);
+        let t0 = Instant::now();
+        ring.publish_at(frame(0, true), t0);
+        ring.publish_at(frame(1, false), t0);
+        ring.publish_at(frame(2, false), t0);
+        let recent = ring.recent_from_sync_at(t0 + RECENT_AGE + Duration::from_nanos(1));
+        assert!(recent.is_empty(), "replayed {} frames", recent.len());
+    }
+
+    #[test]
+    fn a_run_as_old_as_the_limit_is_replayed() {
+        let ring = LiveRing::new(8);
+        let t0 = Instant::now();
+        ring.publish_at(frame(0, true), t0);
+        ring.publish_at(frame(1, false), t0);
+        ring.publish_at(frame(2, false), t0);
+        let recent = ring.recent_from_sync_at(t0 + RECENT_AGE);
+        assert_eq!(recent.len(), 3, "replayed {} frames", recent.len());
+    }
+
+    #[test]
+    fn a_frame_after_a_pause_makes_its_run_replayable() {
+        let ring = LiveRing::new(8);
+        let t0 = Instant::now();
+        ring.publish_at(frame(0, true), t0);
+        ring.publish_at(frame(1, false), t0 + Duration::from_secs(60));
+        let recent = ring.recent_from_sync_at(t0 + Duration::from_secs(61));
+        assert_eq!(recent.len(), 2, "replayed {} frames", recent.len());
+        assert_eq!(recent[0].decode_time, 0);
+        assert_eq!(recent[1].decode_time, 3_000);
+    }
+
+    #[test]
+    fn a_stale_run_is_withheld_from_a_reader_but_kept() {
+        let ring = LiveRing::new(8);
+        let t0 = Instant::now();
+        ring.publish_at(frame(0, true), t0);
+        let stale = ring.recent_from_sync_at(t0 + Duration::from_secs(6));
+        assert!(stale.is_empty(), "replayed {} frames", stale.len());
+        ring.publish_at(frame(1, false), t0 + Duration::from_secs(7));
+        let recent = ring.recent_from_sync_at(t0 + Duration::from_secs(7));
+        assert_eq!(recent.len(), 2, "replayed {} frames", recent.len());
+    }
+
+    #[test]
+    fn a_sync_frame_after_a_stale_run_starts_the_replay_afresh() {
+        let ring = LiveRing::new(8);
+        let t0 = Instant::now();
+        ring.publish_at(frame(0, true), t0);
+        ring.publish_at(frame(1, false), t0);
+        ring.publish_at(frame(2, true), t0 + Duration::from_secs(60));
+        let recent = ring.recent_from_sync_at(t0 + Duration::from_secs(60));
+        assert_eq!(recent.len(), 1, "replayed {} frames", recent.len());
+        assert!(recent[0].is_sync);
+    }
+
+    #[test]
+    fn the_limit_of_a_replayable_run_is_five_seconds() {
+        assert_eq!(RECENT_AGE, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_reader_before_the_clock_of_a_frame_is_given_the_run() {
+        let ring = LiveRing::new(8);
+        let t0 = Instant::now();
+        ring.publish_at(frame(0, true), t0 + Duration::from_secs(1));
+        let recent = ring.recent_from_sync_at(t0);
+        assert_eq!(recent.len(), 1, "replayed {} frames", recent.len());
+    }
+
+    #[test]
+    fn a_run_of_six_hundred_frames_is_replayed_whole() {
+        let ring = LiveRing::new(8);
+        ring.publish(frame(0, true));
+        for index in 1..MAX_RECENT_FRAMES as u64 {
+            ring.publish(frame(index, false));
+        }
+        let recent = ring.recent_from_sync();
+        assert_eq!(recent.len(), MAX_RECENT_FRAMES);
+        assert!(recent[0].is_sync);
+        let last = MAX_RECENT_FRAMES as u64 - 1;
+        assert_eq!(recent.last().unwrap().decode_time, last * 3000);
+    }
+
+    #[test]
+    fn a_run_one_frame_past_six_hundred_is_not_replayed() {
+        let ring = LiveRing::new(8);
+        ring.publish(frame(0, true));
+        for index in 1..=MAX_RECENT_FRAMES as u64 {
+            ring.publish(frame(index, false));
+        }
+        assert!(ring.recent_from_sync().is_empty());
+    }
+
+    #[test]
+    fn a_run_of_sixty_four_mebibytes_is_replayed_whole() {
+        const MIB: usize = 1_024 * 1_024;
+        let payload = Bytes::from(vec![0; MIB]);
+        let ring = LiveRing::new(8);
+        // Cloning Bytes shares the one MiB allocation, so 64 frames cost one MiB.
+        for index in 0..64 {
+            ring.publish(frame_from_bytes(index, index == 0, payload.clone()));
+        }
+        let recent = ring.recent_from_sync();
+        assert_eq!(recent.len(), 64);
+        let total: usize = recent.iter().map(|frame| frame.data.len()).sum();
+        assert_eq!(total, 64 * MIB);
+    }
+
+    #[test]
+    fn a_run_one_byte_past_sixty_four_mebibytes_is_not_replayed() {
+        const MIB: usize = 1_024 * 1_024;
+        let payload = Bytes::from(vec![0; MIB]);
+        let ring = LiveRing::new(8);
+        for index in 0..64 {
+            ring.publish(frame_from_bytes(index, index == 0, payload.clone()));
+        }
+        ring.publish(frame_from_bytes(64, false, payload.slice(0..1)));
+        assert!(ring.recent_from_sync().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_frame_of_sixty_four_mebibytes_reaches_a_subscriber() {
+        const MIB: usize = 1_024 * 1_024;
+        let ring = LiveRing::new(8);
+        let mut sub = ring.subscribe();
+        let frame = frame_from_bytes(0, true, Bytes::from(vec![0; 64 * MIB]));
+        ring.publish(frame);
+        match sub.next().await {
+            Ok(frame) => assert_eq!(frame.data.len(), 64 * MIB),
+            Err(error) => panic!("expected a frame, got {error}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_frame_one_byte_past_sixty_four_mebibytes_empties_the_fan_out() {
+        const MIB: usize = 1_024 * 1_024;
+        let ring = LiveRing::new(8);
+        let mut sub = ring.subscribe();
+        let frame = frame_from_bytes(0, true, Bytes::from(vec![0; 64 * MIB + 1]));
+        ring.publish(frame);
+        assert!(matches!(sub.next().await, Err(LiveError::Lagged(1))));
+    }
+
+    #[tokio::test]
+    async fn the_fan_out_holds_sixty_four_mebibytes_for_a_subscriber_that_waits() {
+        const MIB: usize = 1_024 * 1_024;
+        let ring = LiveRing::new(256);
+        let mut sub = ring.subscribe();
+        let payload = Bytes::from(vec![0; MIB]);
+        // Cloning Bytes shares the one MiB allocation, so 64 frames cost one MiB.
+        for index in 0..64 {
+            ring.publish(frame_from_bytes(index, index == 0, payload.clone()));
+        }
+        for index in 0..64 {
+            match sub.next().await {
+                Ok(frame) => assert_eq!(frame.decode_time, index * 3000),
+                Err(error) => panic!("expected frame {index}, got {error}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_byte_past_sixty_four_mebibytes_evicts_the_oldest_frame() {
+        const MIB: usize = 1_024 * 1_024;
+        let ring = LiveRing::new(256);
+        let mut sub = ring.subscribe();
+        let payload = Bytes::from(vec![0; 32 * MIB + 1]);
+        let oldest = frame_from_bytes(0, true, payload.slice(0..32 * MIB));
+        let past = frame_from_bytes(1, true, payload.clone());
+        ring.publish(oldest);
+        ring.publish(past);
+        assert!(matches!(sub.next().await, Err(LiveError::Lagged(1))));
+        match sub.next().await {
+            Ok(frame) => assert_eq!(frame.decode_time, 3000),
+            Err(error) => panic!("expected the past frame, got {error}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_fan_out_counts_what_an_eviction_freed() {
+        const MIB: usize = 1_024 * 1_024;
+        let ring = LiveRing::new(256);
+        let mut sub = ring.subscribe();
+        let payload = Bytes::from(vec![0; 48 * MIB]);
+        // Slices of one buffer share its allocation, so four frames cost 48 MiB.
+        let first = frame_from_bytes(0, true, payload.slice(0..48 * MIB));
+        let second = frame_from_bytes(1, false, payload.slice(0..16 * MIB));
+        let third = frame_from_bytes(2, true, payload.slice(0..16 * MIB));
+        let fourth = frame_from_bytes(3, false, payload.slice(0..40 * MIB));
+        ring.publish(first);
+        ring.publish(second);
+        ring.publish(third);
+        ring.publish(fourth);
+        assert!(matches!(sub.next().await, Err(LiveError::Lagged(2))));
+        match sub.next().await {
+            Ok(frame) => assert_eq!(frame.decode_time, 6000),
+            Err(error) => panic!("expected frame 2, got {error}"),
+        }
+        match sub.next().await {
+            Ok(frame) => assert_eq!(frame.decode_time, 9000),
+            Err(error) => panic!("expected frame 3, got {error}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subscriber_that_lags_is_told_how_many_frames_it_missed() {
+        let ring = LiveRing::new(2);
+        let mut sub = ring.subscribe();
+        ring.publish(frame(0, true));
+        match sub.next().await {
+            Ok(frame) => assert_eq!(frame.decode_time, 0),
+            Err(error) => panic!("expected frame 0, got {error}"),
+        }
+        for index in 1..=4 {
+            ring.publish(frame(index, false));
+        }
+        assert!(matches!(sub.next().await, Err(LiveError::Lagged(2))));
+    }
+
+    #[test]
+    fn a_frame_prints_its_length_without_its_payload() {
+        let frame = frame_from_bytes(7, true, Bytes::from_static(b"marker-payload"));
+        let text = format!("{frame:?}");
+        assert!(text.contains("LiveFrame"));
+        assert!(text.contains("data: <14 bytes>"));
+        assert!(text.contains("duration: 3000"));
+        assert!(text.contains("decode_time: 21000"));
+        assert!(!text.contains("marker-payload"));
+    }
+
+    #[test]
+    fn a_ring_prints_without_its_payloads() {
+        let ring = LiveRing::new(8);
+        let _sub = ring.subscribe();
+        let frame = frame_from_bytes(0, true, Bytes::from_static(b"marker-payload"));
+        ring.publish(frame);
+        let text = format!("{ring:?}");
+        assert!(text.contains("rings: 1"));
+        assert!(text.contains("subscribers: 1"));
+        assert!(text.contains("recent_frames: 1"));
+        assert!(text.contains("recent_payload_bytes: 14"));
+        assert!(text.contains("fanout_frames: 1"));
+        assert!(text.contains("fanout_payload_bytes: 14"));
+        assert!(text.contains("closed: false"));
+        assert!(!text.contains("marker-payload"));
+    }
+
+    #[test]
+    fn a_subscription_prints_its_name_alone() {
+        let ring = LiveRing::new(8);
+        let sub = ring.subscribe();
+        let text = format!("{sub:?}");
+        assert_eq!(text, "LiveSubscription { .. }");
+        assert!(!text.contains("cursor"));
     }
 }

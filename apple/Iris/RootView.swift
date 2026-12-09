@@ -13,7 +13,7 @@ struct RootView: View {
         shown
             .onChange(of: scenePhase) { _, phase in
                 #if os(iOS)
-                    connection.grid?.moved(to: LiveGrid.Scene(phase))
+                    connection.moved(to: LiveGrid.Scene(phase))
                 #endif
                 if phase == .active {
                     Task { await connection.adopt(handoffIn: Handoff.directory()) }

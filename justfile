@@ -194,13 +194,31 @@ apple-mac:
     cargo run --quiet --locked -p iris-tools -- apple mac
 
 # On a Mac: fetches the camera list from a running daemon with the bearer and passes it
-# through the check of iris-client, reads a live feed of its first camera through the live
-# decoder, and fetches the recording of a window through its checks. IRISD_API names the
-# origin of the daemon and IRISD_TOKEN its bearer, both exported in the shell
-# (`read -rs IRISD_TOKEN && export IRISD_TOKEN`); neither is printed.
-# Check the Apple viewer's camera list, a live feed, and a recording against a running daemon.
+# through the check of iris-client, reads a live feed of each kind of its first camera (its
+# sub stream, its main stream, and its sound when it has sound) through the live decoder and
+# notes what each init segment configured, fetches the recording of a window through its
+# checks, reads the events of a day of that camera page after page, and downloads an export
+# of a minute of that camera's main stream through the app's export. IRISD_API names the
+# origin of the daemon and IRISD_TOKEN its bearer, both exported in the shell (`read -rs
+# IRISD_TOKEN && export IRISD_TOKEN`); neither is printed.
+# Check the Apple viewer's camera list, the live feeds, a recording, the events of a day, and
+# an export of a minute against a running daemon.
 apple-live:
     cargo run --quiet --locked -p iris-tools -- apple live
+
+# Sends each read-only call of the Linux viewer's transport to a running daemon and passes
+# every answer through the check of iris-client. The calls are the camera list, the segments of
+# the first camera's main stream in the last ten minutes, and its events in the last day. They
+# also take the playlist of that window, a keyframe at the last segment's start, thirty samples
+# of a live feed of its sub stream, of its main stream, and of its sound when the camera has
+# it, and an export of a minute of its main stream. It requires that each init segment's
+# configuration suits its feed, and prints what it configured. The export is scanned, checked,
+# and removed. IRISD_API names the origin and IRISD_TOKEN its bearer, both exported in the shell
+# (`read -rs IRISD_TOKEN && export IRISD_TOKEN`); neither is printed. Every call is a read, so
+# nothing changes on the daemon. The export is written under the system's temporary directory.
+# Check the Linux viewer's transport against a running daemon.
+viewer-live *args:
+    cargo run --quiet --locked -p iris-tools -- viewer-check {{args}}
 
 # Release build of the daemon.
 build:

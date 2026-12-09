@@ -45,7 +45,7 @@ Scope: this crate only. Read the root `AGENTS.md` first.
   (`main::failure_text`, and `anyhow::Error::from` before `{:#}` elsewhere). A `ClientError`
   formatted alone, even with `{:#}`, shows its text without its sources. A change of a request or
   of a refusal's text belongs in `crates/iris-client/src/api/` (`ApiError`). A change of the text
-  of a failure of the transport (`Transport`, `Read`, and `Reserve` of `ClientError`, and
+  of a failure of the transport (`Transport`, `Read`, `Reserve`, and `Coded` of `ClientError`, and
   `ExportError`), of a log line of the feed, or of the reconnect loop belongs in
   `crates/iris-transport/src/`. Each belongs there with its tests, not here.
 - The grid starts at most `--max-tiles` feeds. Exports check `fstatvfs` free space before the
@@ -96,9 +96,11 @@ Scope: this crate only. Read the root `AGENTS.md` first.
   GStreamer the offset in nanoseconds, which hold the model's whole microseconds exactly. The
   position timer hands the model the player's nanoseconds, which the model rounds down to whole
   microseconds, as `ClockTime::useconds` does.
-- Types that hold the token or a password redact it in `Debug` or have no `Debug` (the form
-  values). The redacting types are `Args`; `Bearer`, `Client`, and `Feed` of `iris_transport`;
-  and `NewCamera` and `StreamUrlsRequest` of `iris_client::api`.
+- Types that hold the token or a password redact it in `Debug`. The redacting types are
+  `Args`; `Bearer`, `Client`, and `Feed` of `iris_transport`; `NewCamera` and
+  `StreamUrlsRequest` of `iris_client::api`; and `CameraForm` and `LookupForm` of
+  `iris_client::forms`. The rules of the Add camera form are in `iris_client::forms`: a rule
+  of the form is changed there, with its test, and never copied here.
 - The root bearer never appears in URLs, logs, or window titles. Initial VOD and WebSocket
   requests send it in `Authorization`; playlist media references carry scoped capabilities
   bounded to the selected playback horizon instead. tungstenite writes the whole request of a

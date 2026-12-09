@@ -62,16 +62,29 @@ actor LiveSound: LiveTaking {
     }
 }
 
-/// The inputs of the picture and of the sound of one view, which one pairing places: the
-/// picture is held against the sound from the first sample of the sound on. `now` reads the
-/// arrival of a message in nanoseconds.
+/// The inputs of the picture and of the sound of one view that shows a camera alone, which
+/// one pairing places. The picture is held half a second from its first sample on, and the
+/// sound against it from the first sample of the sound on. `now` reads the arrival of a
+/// message in nanoseconds.
 func pairedInputs(
     picture: any PictureSink, sound: any SoundSink,
     now: @escaping @Sendable () -> UInt64 = hostNanoseconds
 ) -> (picture: LivePicture, sound: LiveSound) {
-    let pairing = Pairing()
+    let pairing = Pairing(holdsPicture: true)
     return (
         LivePicture(sink: picture, pairing: pairing, now: now),
         LiveSound(sink: sound, pairing: pairing, now: now)
     )
+}
+
+/// The input of the picture of a view of the stream `kind` of a camera whose sound the view
+/// does not play. A view of the main stream shows one camera alone and holds its picture
+/// half a second, so that the frames behind a keyframe, which arrive late, are shown at
+/// their pace (`docs/research/15-apple-clients.md` §3.19). A tile of the grid plays a sub
+/// stream and shows each frame on arrival.
+func pictureInput(
+    of kind: StreamKind, into sink: any PictureSink,
+    now: @escaping @Sendable () -> UInt64 = hostNanoseconds
+) -> LivePicture {
+    LivePicture(sink: sink, pairing: kind == .main ? Pairing(holdsPicture: true) : nil, now: now)
 }

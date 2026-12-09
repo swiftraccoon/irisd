@@ -109,6 +109,10 @@ These rules say what a change must keep and what else it moves.
   `playback_snapshot` display test fetch the bodies there. A change of a name, or of which names
   a snapshot holds, changes what the players fetch. The viewer passes `thumbnail_times` its
   twelve slots, so a change of that rule moves which keyframes the viewer requests.
+- `SoundClock::holding_picture` puts the mapping in force at the first fragment of either
+  feed, and `SoundClock::new` at the sound's alone. The Linux viewer makes the second kind,
+  so a change of `new` moves its picture, and a change of `holding_picture` moves the
+  focused view of the iOS and macOS viewer.
 - `SoundClock::fragment` returns `Some` exactly when a viewer sets offsets. The Linux viewer's
   `Pairing` (`crates/iris-gui/src/sound.rs`) sets the offsets on its pads as returned, so a
   change of what or when the clock returns moves the viewer's sound against its picture. The
@@ -135,10 +139,10 @@ These rules say what a change must keep and what else it moves.
   `cargo tree -p iris-client -e normal,build,dev` free of `cc` and `-sys` crates and
   `cargo check --target aarch64-apple-ios -p iris-client` passing. `just cross-test` builds the
   crate's tests for musl without a C compiler.
-- The fuzz targets `vod_playlist`, `live_fragment`, `live_message`, `live_sample`, and
-  `client_answers` drive `src/vod.rs`, `src/live/media_time.rs`, `src/live/protocol.rs`,
-  `src/live/decoder.rs`, and the files of `src/api/`. A change to one of those files runs
-  `just fuzz-build`.
+- The fuzz targets `vod_playlist`, `live_fragment`, `live_message`, `live_sample`,
+  `client_answers`, and `export_file` drive `src/vod.rs`, `src/live/media_time.rs`,
+  `src/live/protocol.rs`, `src/live/decoder.rs`, the files of `src/api/`, and
+  `src/export_file.rs`. A change to one of those files runs `just fuzz-build`.
 
 ## Where things are
 
@@ -163,7 +167,12 @@ Each file holds its tests in `mod tests`.
 - `src/timeline_model.rs` — `TimelineModel`, `PlaylistOffset`, `SpanExtent`, and
   `MAX_TIMELINE_TICKS`.
 - `src/playback.rs` — `PlaybackSelection`, `PlaybackSnapshot`, `ThumbnailTime`,
-  `thumbnail_times`, and `export_name`.
+  `thumbnail_times`, `export_name`, and `export_window`.
+- `src/export_file.rs` — `check` and `ExportFault`: whether a downloaded file is a whole
+  export.
+- `src/forms.rs` — `CameraForm`, `LookupForm`, `FormProblem`, `camera_from_form`,
+  `stream_request`, `stream_fill`, `DeviceScheme`, `port_for_scheme`, and `device_label`: the
+  rules of the forms that add a camera.
 - `src/sound_clock.rs` — `SoundClock`, `Placement`, `Engagement`, `Medium`, and `DELAY`, with
   the least delay of a feed and the anchors of both, which stay private.
 - `src/live.rs` — the documentation of `live`, which declares and re-exports the five files of
@@ -171,7 +180,8 @@ Each file holds its tests in `mod tests`.
   - `protocol.rs` — the type bytes, the payload and message limits, `LiveMessage`,
     `live_message`, `LiveError`, `LiveSink`, and `SinkError`.
   - `decoder.rs` — `LiveDecoder` with its private state, `LiveItem`, and `LiveSample`.
-  - `reconnect.rs` — `Reconnect`, `SessionEnd`, `Next`, and `FeedEvent`.
+  - `reconnect.rs` — `Reconnect`, `SessionEnd`, `Next`, and `FeedEvent`, whose `Failed`
+    carries a failed session's reason and pause.
   - `budget.rs` — `LiveBudget` and `Reservation`.
   - `media_time.rs` — `media_time`, the media time of a live fragment.
 

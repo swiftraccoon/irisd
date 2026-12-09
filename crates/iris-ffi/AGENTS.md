@@ -11,9 +11,9 @@ UniFFI generates is compiled. Keep it a thin adapter over `iris-client`.
 - Export the check of a call, never its validator.
 - Fix a shape in `iris-client` when it is wrong for Rust. Adapt it here when it is only
   foreign to UniFFI, in the change that brings the Swift that first calls it.
-- Every exported enum is exhaustive. An enum of `iris-client` marked `#[non_exhaustive]`
-  crosses through an enum declared here, converted by a `match` with an arm for any later
-  variant.
+- Every exported enum is exhaustive. A `#[non_exhaustive]` enum whose variants a caller
+  tells apart crosses through an enum declared here, converted by a `match` with an arm for
+  any later variant; one that crosses as its text needs none.
 - No exported name collides with a type of Foundation, SwiftUI, AVFoundation, or the
   Objective-C runtime. An enum named `Method` does (`docs/research/15-apple-clients.md` §3.7).
 - No function takes the bearer, and no record holds it: a generated Swift struct prints every
@@ -48,12 +48,23 @@ UniFFI generates is compiled. Keep it a thin adapter over `iris-client`.
   lets a wall-clock time cross as its microseconds.
 - `src/segments.rs` — the request and the check of the spans a stream recorded, and the
   declaration that exports `Segment`.
-- `src/events.rs` — the request and the check of a page of events, the declarations that
-  export an event, its kind, and its id, and the label of a kind.
+- `src/events.rs` — the pages of a window's events, with the request of each page and the
+  answer it takes, the declarations that export an event, its kind, and its id, and the
+  label of a kind.
 - `src/playback.rs` — the request and the check of a VOD playlist, `VodPlaylist` over the
   checked playlist, and `PlaybackSelection` over the bodies a player is handed.
 - `src/timeline.rs` — `Timeline` over the timeline model of `iris-client`, and the
   declaration that exports the extent of a span.
+- `src/provisioning.rs` — the request and the check of a discovery probe, of a stream
+  lookup, of adding a camera, and of removing one. It holds the records `LookupFields` and
+  `CameraFields`, the object `StreamProfiles`, and the declarations that export a
+  discovered device and a `DeviceScheme`. No record here has a field for a password or for
+  a stream URL: each is an argument, so that no generated description prints one.
+- `src/thumbnails.rs` — the slots of a strip of thumbnails, with the declaration of a slot,
+  and the request and the check of a keyframe.
+- `src/export.rs` — the range between two export marks, the request and the check of an
+  export with the name of its file, and `check_export_file`, which reads a downloaded file
+  and asks `iris-client` whether it is whole. No other code of the crate reads a file.
 - `src/bin/uniffi-bindgen-swift.rs` — the Swift generator, behind the feature `bindgen`.
 - `uniffi.toml` — the generator's settings: the fields of a generated record are immutable.
 
@@ -87,11 +98,11 @@ cargo tree --locked -p iris-ffi -e normal,build --target aarch64-apple-ios --pre
   `unsafe_code = "forbid"` passes it and still refuses an `unsafe` block written here.
 - An argument that UniFFI lifts by value draws `clippy::needless_pass_by_value`. It takes an
   `expect` with that reason.
-- `#[uniffi::remote(Enum)]` on a declaration exports a type of `iris-client` and emits no type.
-  The declaration repeats every variant and field, so one that `iris-client` adds or renames
-  stops the build here.
-- A wrapper exports an accessor when Swift calls it. `HttpRequest` exports no body, because no
-  request the binding hands out has one.
+- `#[uniffi::remote(Enum)]` on a declaration exports a type of `iris-client` or `iris-core`
+  and emits no type. The declaration repeats every variant and field, so a variant or field
+  that either crate adds or renames stops the build here.
+- A wrapper exports an accessor when Swift calls it. `HttpRequest` exports its body since the
+  request that keeps an event has one.
 
 ## Related documents
 

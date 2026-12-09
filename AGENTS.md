@@ -35,7 +35,7 @@ crates/iris-client   the rules a viewer applies to the daemon's API and to what 
                      the API origin, requests and answer checks, answer types and validators,
                      VOD playlist rules, the timeline model, the playback selection, a live
                      fragment's media time, the sound placement rule, the live protocol with its
-                     reconnect policy and byte budget, the live decoder
+                     reconnect policy, its limit of silence, and byte budget, the live decoder
 crates/iris-ffi      the Apple viewer's binding: the part of iris-client its Swift calls,
                      exported through UniFFI's generated scaffolding
 crates/iris-transport
@@ -43,8 +43,8 @@ crates/iris-transport
                      tungstenite, the export download, and the live feed loop
 crates/iris-gui      Linux viewer: GTK 4 live grid, focus, playback, timeline, export
 crates/iris-tools    the tools binary: log summaries, soak sampler and report, benchmark driver,
-                     camera probes, gh-commit, the standards checks, doc, the Apple viewer's
-                     build steps
+                     camera probes, gh-commit, the standards checks, doc, the check of the Linux
+                     viewer's transport against a daemon, and the Apple viewer's build steps
 fuzz/                cargo-fuzz targets for the parsers (rule 8), with their own workspace,
                      lockfile, and pinned nightly
 apple/               the Apple viewer's Swift tree: its XcodeGen description, the app's
@@ -57,8 +57,8 @@ docs/research/       research and design, including every dated measurement
 docs/design/         the cross-crate interfaces of the phase-2 crates
 .rust-reference/     the Rust project reference pack (policies, vendored guides, its own Rust CLI)
 docs/standards/ietf/ the RTSP, RTP, RTP audio and video profile, MPEG-4 and HEVC payload,
-                     HLS, codecs, WebSocket, and private and shared IPv4 address range
-                     documents, as published
+                     HLS, codecs, WebSocket, HTTP semantics, and private and shared IPv4
+                     address range documents, as published
 third_party/         vendored dependencies with local patches (retina, oxvif); see its README
 .github/             workflows/check.yml (format, clippy, tests, rustdoc, vendored tests, MSRV,
                      audit, fuzz build, aarch64 clippy and tests, references), workflows/docs.yml
@@ -99,8 +99,18 @@ third_party/         vendored dependencies with local patches (retina, oxvif); s
   `IRISD_TOKEN` name, and launches it), `just apple-mac` (on a Mac: builds the signed Mac
   app, hands it that daemon, and opens it), `just apple-live` (on a
   Mac: fetches the camera list of the daemon that `IRISD_API` and `IRISD_TOKEN` name, through
-  the Swift transport, and checks it, reads a live feed of that daemon through the live
-  decoder, and fetches the recording of a window through its checks).
+  the Swift transport, and checks it, reads a live feed of each kind of that camera (its sub
+  stream, its main stream, and its sound when it has sound) through the live decoder and
+  notes what each init segment configured, fetches the recording of a window through its
+  checks, reads the events of a day of that camera page after page, and downloads an export
+  of a minute of that camera's main stream through the app's export), `just viewer-live`
+  (fetches the camera list, the segments, the events, the playlist, a keyframe, thirty samples of
+  a live feed of the first camera's sub stream, of its main stream, and of its sound when the
+  camera has it, and an export of a minute of its main stream. With `--live-gaps SECONDS` it
+  also reads each live feed for that long and prints the largest gap between two messages. It
+  requires that each init segment's configuration suits its feed, and prints what it configured.
+  It reads the API of the daemon that `IRISD_API` and `IRISD_TOKEN` name, through the Linux
+  viewer's transport, and checks each answer).
 - `just record 2m` — record the configured cameras for two minutes into the default root.
 - `cargo run -p irisd -- inspect <file.mp4>` — list fragments and timing of a recording.
 

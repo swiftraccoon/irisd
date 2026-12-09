@@ -3,9 +3,10 @@
 The Linux viewer's transport: the requests of `iris-client` over reqwest and tungstenite, the
 export download, and the live feed loop. `iris-client` (`crates/iris-client`) builds each
 request, checks each answer, and defines the live protocol with its reconnect policy, without
-input or output. This crate carries them for the Linux viewer (`crates/iris-gui`), the one crate
-that depends on it. The iOS and macOS viewer that `docs/research/15-apple-clients.md` §4
-designs carries its requests and feeds through its platform, and takes nothing from this crate.
+input or output. This crate carries them for the Linux viewer (`crates/iris-gui`), for the tools
+binary (`crates/iris-tools`) in its check, and for `irisd` (`crates/irisd`) in a test only. The
+iOS and macOS viewer that `docs/research/15-apple-clients.md` §4 designs carries its requests and
+feeds through its platform, and takes nothing from this crate.
 
 ## What it provides
 
@@ -15,19 +16,34 @@ designs carries its requests and feeds through its platform, and takes nothing f
   token. The length of a token is the daemon's rule and is not checked. The `Debug` output of a
   `Bearer` redacts the token, and the type has no `Display`.
 - `Client::new(origin, token, tls)` — a client of the API origin. It keeps the TLS trust it is
-  given, and sends every request with the `Bearer` it is given, if any, in `Authorization`. It
-  follows no redirect, gives up connecting after 5 s, and waits `READ_IDLE` for an answer's head
-  or its next bytes (`STREAM_LOOKUP_READ_IDLE` for a stream lookup). Its `Debug` output redacts
-  the token, and a clone shares its connection pools.
+  given, and sends every request with the `Bearer` it is given, if any, in `Authorization`. Every
+  request asks for no content coding (`Accept-Encoding: identity`), so that the length an answer
+  declares is the length of its body. An answer that names another coding in `Content-Encoding`
+  fails its call with `ClientError::Coded`, before its body is read. A coded refusal keeps its
+  status without the daemon's message, and an export fails before its temporary is created. It
+  follows no redirect, gives up connecting after 5 s, and
+  waits `READ_IDLE` for an answer's head or its next bytes (`STREAM_LOOKUP_READ_IDLE` for a
+  stream lookup). Its `Debug` output redacts the token, and a clone shares its connection
+  pools.
 - A method of `Client` for each call: `cameras`, `add_camera`, `remove_camera`, `segments`,
   `events`, `retain_event`, `keyframe`, `vod_playlist`, `discover`, and `stream_urls`. Each
   takes a `Window` where its call names a time range. It builds the request through the origin's
   builder, reads the part of the body that `HttpRequest::body_to_read` names, and returns what the
-  call's check returns.
+  call's check returns. `events` reads every page of the window's events through
+  `iris_client::api::EventPages`, oldest first, until a page comes back empty, to
+  `MAX_WINDOW_EVENTS` events.
 - `ClientError` — why a call failed. `Api` carries the refusal of `iris-client` and has the text
   of its `ApiError`. `Transport` says that the request or the head of its answer did not travel,
   `Read` that the body of a value did not arrive, and `Reserve` that its memory could not be
   reserved. Each of those three names the call and keeps the error it met as its source.
+  `Coded` says that the answer carries a content coding other than `identity`, names the call,
+  and has no source. The source of `Transport` and `Read` never names the request's URL.
+  `ClientError` has a `Debug`
+  written by hand that shows each source by its text, because the `Debug` of the connect error
+  under a `reqwest::Error` names the socket address. The transport removes the URL alone: a failure
+  of a TLS handshake keeps the words of the platform's verifier, which can name the subject of the
+  certificate that the server presented. What it names for a trusted certificate made for another
+  name is unverified.
 - `Client::export(camera, kind, window, path, progress)` — the MP4 export of a `Window`,
   streamed to an exclusive temporary beside `path`, synced, and renamed over `path`. The rename
   replaces a file or a symbolic link there without writing through it. Before the first byte and
@@ -39,10 +55,13 @@ designs carries its requests and feeds through its platform, and takes nothing f
 - `Feed` and `Feed::run(sink, events, cancel)` — a stream's live WebSocket feed, pushed into a
   `LiveSink` until `cancel` fires. The bearer travels in the handshake, and a `wss` server is
   verified with the feed's `tls`. The WebSocket admits a message of at most
-  `LIVE_MESSAGE_BYTES`; a longer one, or a 1009 close, ends the session `Oversized`. After each
+  `LIVE_MESSAGE_BYTES`; a longer one, or a 1009 close, ends the session `Oversized`. A session
+  that hears nothing for `LIVE_SILENCE` fails: the limit covers the connection with its
+  handshake and each wait for the next message. After each
   session the feed does what the `Reconnect` of `iris-client` answers, sends `events` the
-  `FeedEvent`s the answer calls for, and logs the ending with the feed's camera. The `Debug`
-  output of a `Feed` redacts the token.
+  `FeedEvent`s the answer calls for, and logs the ending with the feed's camera. A failed
+  session sends `Failed` with its reason before the restart. The `Debug` output of a `Feed`
+  redacts the token.
 - `is_sensitive_log_target(target)` — whether the events of a log target may carry the bearer.
   The tungstenite crate writes the whole handshake request of a WebSocket client at trace level,
   the feed's `Authorization` included, under `tungstenite::handshake::client`, which the
@@ -118,8 +137,8 @@ tile's source as the sink.
   - "live frame exceeds the message ceiling", with `limit_bytes` and `retry_s`, for a frame
     above the ceiling;
   - "live feed ended", for a closed session;
-  - "live feed failed", with the failure and its sources as `error`, for a failed or refused
-    session.
+  - "live feed failed", with the failure's text as `error`, a source's text following unless
+    the gathered text ends with it, for a failed or refused session.
 - The feed calls the policy's `delivered()` when its sink took a fragment, not when one arrived.
 - A feed's bearer travels in its handshake, and one line of the handshake's trace holds it:
   tungstenite writes the whole request at trace level, under the target that
@@ -165,7 +184,8 @@ manifest states; the workspace's crates carry the workspace's license:
 ## Tests and measurements
 
 `cargo test -p iris-transport` runs every test of the crate. All of them run on the loopback,
-and none needs a daemon or a camera. Most build the trust of the platform with
+and none needs a daemon or a camera. A test of `irisd` runs the transport against the daemon
+(`crates/irisd/tests/viewer.rs`). Most build the trust of the platform with
 `iris_tls::client_config(None)`, which on Linux fails without the host's CA bundle.
 
 - The tests of `src/client.rs` run each call against a fixture server. They check what the
@@ -183,7 +203,8 @@ and none needs a daemon or a camera. Most build the trust of the platform with
 - The tests of `src/feed.rs` run feeds against loopback WebSocket servers, one of them `wss`
   behind a self-signed certificate. They check the handshake, the message limit, each ending
   with the pause and the events after it, a full and a closed channel, cancellation, and the
-  line each ending logs.
+  line each ending logs. They hold the limit of silence against a server that accepts and never
+  answers, one that answers and sends nothing, and one that sends a fragment and then nothing.
 - The tests of `is_sensitive_log_target` run a handshake with a sentinel bearer under a
   subscriber that records every target at trace level. They check that the bearer appears under
   the target the function names alone, and that a layer filtered by the function holds none.

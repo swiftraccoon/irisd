@@ -15,8 +15,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use iris_client::api::{
-    Answer, ApiError, EventId, HttpRequest, MAX_EVENTS, NewCamera, Retention, StreamUrlsRequest,
-    Window, answer,
+    Answer, ApiError, EventCursor, EventId, EventPages, HttpRequest, MAX_EVENTS, NewCamera,
+    Retention, StreamUrlsRequest, Window, answer,
 };
 use iris_client::origin::{ApiOrigin, PlainHttp};
 use iris_core::id::{CameraId, StreamKind};
@@ -59,7 +59,7 @@ static REQUESTS: LazyLock<[HttpRequest; 11]> = LazyLock::new(|| {
         origin.remove_camera(&camera),
         origin.segments(&camera, StreamKind::Main, window),
         origin
-            .events(&camera, window, MAX_EVENTS)
+            .events(&camera, window, None, MAX_EVENTS)
             .expect("a page the builder takes"),
         origin.export(&camera, StreamKind::Main, window),
         origin.retain_event(event, Retention::Release),
@@ -107,7 +107,21 @@ fuzz_target!(|data: &[u8]| {
     show(answer::add_camera(&origin, &answer, &camera));
     show(answer::remove_camera(&origin, &answer));
     show(answer::segments(&origin, &answer, window));
-    show(answer::events(&origin, &answer, window, MAX_EVENTS));
+    show(answer::events(&origin, &answer, window, None, MAX_EVENTS));
+    let mut pages = EventPages::new(camera.clone(), window);
+    let _ = pages.answer(&origin, &answer);
+    let _ = pages.answer(&origin, &answer);
+    let cursor = EventCursor {
+        time: WallUs::new(0),
+        id: EventId::try_new(1).expect("a positive event id"),
+    };
+    show(answer::events(
+        &origin,
+        &answer,
+        window,
+        Some(cursor),
+        MAX_EVENTS,
+    ));
     show(answer::export(&origin, &answer));
     show(answer::retain_event(
         &origin,
