@@ -86,10 +86,7 @@ struct AddCameraView: View {
     @ViewBuilder private var status: some View {
         if case .refused(let refusal) = form.phase {
             VStack(alignment: .leading, spacing: 4) {
-                Text(refusal.message)
-                Text(refusal.advice)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                RefusalWords(refusal: refusal)
             }
             .atTheFoot()
         } else if let words = form.phase.caption {
@@ -107,15 +104,18 @@ struct AddCameraView: View {
 }
 
 extension View {
-    /// A field whose text an iPhone neither capitalizes nor corrects: an id, a user, a URL.
-    fileprivate func typedAsItIs() -> some View {
+    /// A field whose text is kept as it is typed: an id, a user, a URL. Nothing corrects
+    /// it, on a Mac as on an iPhone, and an iPhone does not capitalize it.
+    func typedAsItIs() -> some View {
         #if os(iOS)
-            return self.textInputAutocapitalization(.never).autocorrectionDisabled()
+            return self.autocorrectionDisabled().textInputAutocapitalization(.never)
         #else
-            return self
+            return self.autocorrectionDisabled()
         #endif
     }
+}
 
+extension View {
     /// A field that an iPhone gives the keyboard of digits.
     fileprivate func digitsAlone() -> some View {
         #if os(iOS)

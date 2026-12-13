@@ -69,6 +69,9 @@ struct AudioHolds: Equatable, Sendable {
 /// The sound plays while it is on and its view is not suspended. While it plays, its feed
 /// runs and the app holds the audio of the device. The grid suspends the sound while it
 /// stops the picture, and the sound stays on, so it plays again with the picture.
+///
+/// A sound whose stream has no feed, as the daemon answers, cannot play. It turns itself
+/// off, which gives the audio of the device back, and it stays off.
 @MainActor @Observable
 public final class SoundSwitch {
     /// Whether the sound is on.
@@ -76,6 +79,39 @@ public final class SoundSwitch {
 
     /// Whether the stream has no sound to play, as the daemon answered.
     public var hasNoFeed: Bool { view.phase == .noFeed }
+
+    /// How the sound of a switch stands: what a person who looks at its button is told.
+    public enum Standing: Equatable, Sendable {
+        /// The sound is off.
+        case off
+        /// The sound is on and nothing plays yet: its feed has delivered nothing, or the
+        /// sound is suspended with its picture.
+        case waiting
+        /// The sound is on and its feed is live.
+        case playing
+        /// The sound is on and its feed failed or was refused. The feed tries again.
+        case failing
+        /// The stream has no sound to play, as the daemon answered. The sound stays off.
+        case noFeed
+    }
+
+    /// How the sound stands.
+    public var standing: Standing {
+        guard !hasNoFeed else {
+            return .noFeed
+        }
+        guard isOn else {
+            return .off
+        }
+        switch view.phase {
+        case .live:
+            return .playing
+        case .oversized, .refused, .failed:
+            return .failing
+        case .idle, .connecting, .noFeed:
+            return .waiting
+        }
+    }
 
     /// The view of the audio feed.
     let view: LiveView
@@ -88,6 +124,7 @@ public final class SoundSwitch {
     init(view: LiveView, session: any AudioSession) {
         self.view = view
         self.session = session
+        view.onNoFeed = { [weak self] in self?.turnOff() }
     }
 
     /// Starts or stops the feed so that the sound plays while it is on and not suspended.
@@ -106,13 +143,17 @@ public final class SoundSwitch {
         }
     }
 
-    /// Turns the sound on when it is off, and off when it is on.
+    /// Turns the sound on when it is off, and off when it is on. A sound whose stream has
+    /// no feed stays off.
     public func toggle() {
+        guard isOn || !hasNoFeed else {
+            return
+        }
         isOn.toggle()
         settle()
     }
 
-    /// Turns the sound off, as its view is left.
+    /// Turns the sound off, as its view is left, or as its stream has no feed.
     func turnOff() {
         isOn = false
         settle()

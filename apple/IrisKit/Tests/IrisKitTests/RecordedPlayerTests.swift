@@ -107,6 +107,27 @@ private let entry = URL(string: "iris-playlist://recording/vod.m3u8")
     #expect(player.positionUs == nil)
 }
 
+@Test func aTimeOfAPlayerIsCountedInMicroseconds() {
+    #expect(microseconds(ofSeconds: 0) == 0)
+    #expect(microseconds(ofSeconds: 2.5) == 2_500_000)
+}
+
+@Test func aTimeOfAPlayerThatIsNoNumberOrLiesBeforeZeroHasNoMicroseconds() {
+    #expect(microseconds(ofSeconds: .nan) == nil)
+    #expect(microseconds(ofSeconds: .infinity) == nil)
+    #expect(microseconds(ofSeconds: -0.5) == nil)
+}
+
+@Test func aTimeOfAPlayerPastTheRangeOfItsCountIsTheMostTheCountHolds() {
+    #expect(microseconds(ofSeconds: 1e14) == .max)
+    #expect(microseconds(ofSeconds: .greatestFiniteMagnitude) == .max)
+}
+
+@Test func aTimeOfAPlayerInsideTheRangeOfItsCountIsCounted() {
+    // Ten to the power of 19 microseconds is the last power of ten that a count holds.
+    #expect(microseconds(ofSeconds: 1e13) == 10_000_000_000_000_000_000)
+}
+
 /// Why a player fails that opens the entry with `loader`, read for five seconds at most.
 @MainActor private func failure(with loader: PlaylistLoader) async throws -> String? {
     let (player, _) = player()

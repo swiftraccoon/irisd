@@ -32,9 +32,9 @@ behind a `just` recipe of one line.
   the bearer in its handshake. It admits a message up to the limit that the binding gives,
   follows no redirect, and names the end of a session as `iris-client` does.
   A session in which nothing arrives for the limit of silence of the binding (`liveSilence()`,
-  ten seconds) ends as failed. The socket races each receive against a clock and cancels its task
-  when the clock wins. The limit covers the answer to the handshake, the first message, and each
-  next one.
+  ten seconds) ends as failed. One watchdog of the session sleeps until the wait of the receive
+  that is open has lasted the limit, and then ends the session as failed and cancels its task.
+  The limit covers the answer to the handshake, the first message, and each next one.
   `LiveFeed.swift` runs the sessions of one stream of one camera until it is cancelled. After
   each session it asks the reconnect policy of `iris-client`, through the binding, when to
   connect again. It hands each message to its view, and tells the view how a session ended.
@@ -60,23 +60,33 @@ behind a `just` recipe of one line.
   the sink. Each sample plays at the running time that the pairing gives.
   `SoundSwitch.swift` is the sound of one view: off at first, and while it is on its feed
   runs and the app holds the audio of the device. `DeviceAudio.swift` is that audio: the
-  audio session of an iPhone, and nothing on a Mac.
+  audio session of an iPhone, and nothing on a Mac. The session is active while a sound
+  plays or a view keeps it, and mixed with the sound of other apps while nothing plays.
   `LiveView.swift` is the model of one live view. It runs the feed while the view is started,
   and says what the view shows. That is connecting, live, a frame too large with its pause, a
   refusal of the daemon with its status, a failure with its text, or no feed. Each has the
   caption that a view puts over its picture.
   `LiveTile.swift` is what a view takes for one stream of one camera: that model and the
   layer to host. `Connection` makes one for a listed camera, with its origin and its bearer.
-  The tile of the main stream of a camera with sound has the switch of that sound.
+  A tile of a camera with sound has the switch of that sound, on either stream.
   `Connection` makes the playback of a camera too, with the same origin and bearer.
-  `LiveGrid.swift` says which live views run: the tiles on screen, up to sixteen, or the one
-  focused camera alone. None runs while the scene of the app is in the background or the
-  recordings of a camera are open. A
-  connection that shows a camera list holds the grid of it, and closes the grid when it
-  leaves the list.
+  `LiveGrid.swift` says which live views run: the tiles on screen, up to sixteen, the views
+  of the one group that is open, or the one focused camera alone. None runs while the scene
+  of the app is in the background or the recordings of a camera are open. On an iPhone no
+  tile and no view of a group runs under a sheet (`LiveGrid.sheet(covers:)`). On a Mac the
+  scene is in the background while the app is not seen (`LiveGrid.Scene`). The sound of a
+  camera is one state, and the grid carries it between the tile of the camera, its view in
+  a group, and its focus. A connection that shows a camera list holds the grid of it, and
+  closes the grid when it leaves the list.
+  `Layout.swift` is how the owner of a device arranged the cameras of one daemon: the order
+  of the tiles, and the groups. `LayoutStore.swift` keeps it in the defaults of the app for
+  each origin, and the grid holds it and keeps each change of it.
+  `KeptValues.swift` is what the app keeps between launches by key: the remembered origin
+  and the layouts. `UserDefaults` satisfies it, and the app hands the connection its
+  standard defaults.
   `Recording.swift` fetches the recording of a window: the segments of a stream, the events
   of its camera, and the playlists a player is handed, each checked by the binding, with the
-  timeline of the window.
+  timeline of the window. The events are fetched beside the segments and the playlists.
   `PlaylistLoader.swift` answers the playlist requests of a player from the selection of
   the recording that is played, under a scheme of the app. The player fetches the media
   itself.
@@ -89,6 +99,9 @@ behind a `just` recipe of one line.
   the rule of `iris-client`. A window that opens has no mark. It owns the export of the
   camera and starts it over the marked range. Leaving playback stops that export and
   removes its file.
+  `Playback.step(_:)` seeks a twelfth of the window later or earlier from the playhead,
+  inside the window, for a timeline that accessibility adjusts. A window that opens is read
+  at once, so the model says that it plays without a wait for the next reading.
   The model of playback keeps the event at the playhead for thirty days, or releases one
   that is kept, through the loader of `Recording.swift`. It holds the events of the window
   as the daemon answers them. The transport sends the body of that request as JSON.
@@ -98,17 +111,20 @@ behind a `just` recipe of one line.
   profiles of the camera, and the request that adds it. The rules of the form are those of
   `iris-client`. The form holds the password of the camera until the daemon has added the camera,
   and nothing prints it. It says when its origin is plain HTTP, over which the password crosses the
-  network unencrypted. The connection removes a camera that the API added, and lists its cameras
-  again after an add or a removal, which closes the views of the list before it. A removal lists
+  network unencrypted. The connection removes a camera that the API added, and nothing else, and
+  lists its cameras again after an add or a removal. The grid of that list keeps the views of
+  the cameras that stay, and the views of a camera that left close. A removal lists
   again unless another attempt or a sign-out followed its request.
   `PictureInPicture.swift` is the model of Picture in Picture of one view, and
   `LayerFloating.swift` the controller of the platform behind it. The focused live view
   and playback each offer it with a button, and a view that stops brings its picture back.
   A focused view keeps the audio of the device quietly while it is focused, which an iPhone
   needs before it floats a picture, and runs in the background while its picture floats.
-  Playback whose picture comes back while the app is in the background is paused.
-  `DeviceAudio.swift` is the audio session of the device: active while a sound plays or a
-  view keeps it, and mixed with the sound of other apps while nothing plays.
+  Playback whose picture comes back while the app is in the background is paused. The
+  playback keeps a pause that the background gave a player that played, and plays again
+  once the app returns (`Playback.resume()`).
+  A window that arrives while the app is away is held, its player opened and not played,
+  and plays once the app returns.
   `Thumbnails.swift` is the strip of thumbnails of a window: twelve slots, each the
   keyframe of the main stream at the time `iris-client` places it, fetched two at once.
   A strip that is loaded again or cleared takes nothing of the load before it.
@@ -116,6 +132,9 @@ behind a `just` recipe of one line.
   is a part of the bar and its rectangle in the bar's coordinates. `TimelineFills.ground`
   gives the spans, then the events, then the ticks, and `TimelineFills.overlay` gives the
   range between the two marks when both are set, then each mark, then the playhead.
+  `TimelineTouch.swift` holds what a drag on the bar does: one that moves along the bar
+  seeks where it ends, and one that moves up or down does not. It holds how far a touch
+  moves before the bar takes it as a drag, which leaves a column that scrolls its drags.
   `KeyframeImages.swift` makes the picture of a keyframe: it writes the answer to a file,
   reads it with `AVAssetImageGenerator`, and removes the file. The model of playback loads
   the strip when a window is ready and clears it when the window goes.
@@ -148,12 +167,19 @@ behind a `just` recipe of one line.
 - `IrisKit/Tests/IrisKitTests/` — the tests of the hand-written Swift. `FixtureServer.swift` is
   an HTTP server on the loopback that the tests of the transport send to, and
   `LiveFixture.swift` a WebSocket server there for the tests of the live socket.
+  `MemoryValues.swift` keeps in memory what the app keeps in its defaults, for the tests of
+  the connection and of the store of layouts. A test makes no preference domain and
+  leaves no file outside the temporary directory. The one exception reads `UserDefaults`
+  under the fixed suite name `irisd-test` and a key that it removes, so the tests leave one
+  preference file at most. `docs/research/15-apple-clients.md` §9.6 records why.
 - `project.yml` — the XcodeGen description of the app target `Iris`, for iOS 27.0 and macOS
   27.0. `Iris.xcconfig` includes the signing file when it is there and names no team, no
   identifier, and no device.
 - `Iris/` — the sources of the app. `IrisApp.swift` holds one connection and connects again at
   launch. Its scene is a single window on a Mac, where the app quits when the window closes.
-  `RootView.swift` shows the view of each phase, and the wait on the local network.
+  `RootView.swift` shows the view of each phase, and the wait on the local network. It tells
+  the connection the scene of the app: its phase on an iPhone, and on a Mac whether the
+  application is seen, from its occlusion state.
   `DiscoveryView.swift` is the sheet that adds a camera: it lists the cameras that the
   daemon finds on its network, and opens the form of the one a person picks, or of a typed
   stream URL. `AddCameraView.swift` is that form, with what a request says at its foot,
@@ -161,18 +187,29 @@ behind a `just` recipe of one line.
   after a question. A view keeps its title in the bar on an iPhone, and the strip of
   thumbnails lays each picture over its cell, so that no picture widens the view.
   `ConnectView.swift` takes the origin and the bearer and shows a refusal. `CamerasView.swift`
-  shows the grid of live tiles or the one focused camera, and says so when the origin is
-  plain HTTP. `PictureView.swift` holds a tile and the focused view, each a picture under the
-  caption of its state. The focused view of a camera with sound has the button of its sound.
+  shows the grid of live tiles, the open group, or the one focused camera, and says so when
+  the origin is plain HTTP. `GroupView.swift` holds the view of an open group and the row of
+  buttons that opens one, and `ArrangeView.swift` the sheet that orders the cameras and edits
+  the groups. The sheet opens from the grid at its lists, and from an open group at the
+  editor of that group. `CamerasView.swift` owns the sheet, so it stays open when an edit
+  closes the group. `PictureView.swift` holds a tile and the focused view, each a picture
+  under the caption of its state. A tile, a view of a group, and the focused view of a
+  camera with sound each have the button of its sound. One mapping there gives both buttons
+  the picture and the words of how a sound stands (`SoundSwitch.Standing`).
   `PictureLayer.swift` hosts the layer of a picture in a view. `PlaybackView.swift` holds the
   playback of a camera. It shows the picture of the player, the strip of thumbnails, and the
-  timeline drawn in a canvas. The canvas fills the rectangles of `TimelineFills`. It shows the
+  timeline drawn in two canvases, one over the other. One is the ground of the window. Over it
+  are the marks and the playhead, which alone are drawn again as the player plays. Each fills its
+  rectangles of `TimelineFills`. It shows the
   controls of the window, and the buttons of the two marks of an export. A touch on a
   thumbnail seeks to its time. A row names the event at the playhead with the button that
   keeps or releases it, and opens the list of the events of the window, where a touch on
   one seeks to it. A last row starts
   the export of the marked range and shows its progress with a way to stop it. It hands
   the file to the share sheet of an iPhone or to a save panel of a Mac.
+  On an iPhone held on its side the picture stands beside these rows, which are a column that
+  scrolls. `TouchArea.swift` gives the label of a control of an iPhone a touch area of 44
+  points each way at least, and the rows of playback use it.
   `Info.plist` holds the Local Network description and the transport-security exceptions: the
   private and shared ranges and the loopback that `iris-client` admits for plain HTTP. It
   names the audio background mode, without which an iPhone floats no picture.
@@ -194,7 +231,30 @@ A tap on a tile focuses its camera. Its main stream plays alone, and a button le
 the grid. Its picture is held half a second from its first frame, so that the frames behind
 a keyframe, which arrive late, are shown at their pace. A camera with sound has a button
 that turns the sound on and off. The sound is off at first, and plays against the picture
-that is held. A tile of the grid is not held: it shows each frame on arrival.
+that is held. A tile of the grid shows each frame on arrival. A tile of a camera with sound
+has a button for it too, any number of tiles sound at once, and a tile is held from the
+first time its sound plays. The picture of the button says how the sound stands: off, on
+and connecting, playing, or failing and tried again. VoiceOver and the tooltip of a Mac say
+it in words. On a Mac each button of a bar that draws a picture alone has a tooltip.
+The button of a camera that sends no sound is faint and says so.
+
+A sheet arranges the cameras: it orders the tiles and makes groups of cameras, and both are
+kept on the device for each daemon. A button over the grid opens a group, which shows its
+cameras alone, on their main streams when it has four at most. A camera sounds in a group
+as its tile did, and its tile sounds as the group left it. A camera whose stream has no
+sound to play stays silent.
+
+"Refresh", in the menu of the grid, asks the daemon for its cameras again. The grid stays
+while the answer is on its way, under a small spinner. When the daemon lists the same
+cameras, nothing changes: every picture plays on. When the list differs, as it does once a
+camera is added or removed, the grid is made again. The pictures of the cameras that stay
+play on, the sounds that were on stay on, and the open group stays open.
+
+The sheet opens from the grid, and from an open group, where it starts at the editor of
+that group. A name that the sheet refuses stays in its field, under the reason in red, and
+the reason goes as the name is changed. A name typed in the editor of a group is given as
+the editor is left, unless the sheet refuses it. An edit that empties or removes the open
+group closes the group and leaves the sheet open.
 
 A button of the focused view opens the recordings of its camera, on the last hour. The main
 stream plays with its recorded sound, under a timeline that shows what was recorded and the
@@ -202,9 +262,18 @@ events. A touch on the timeline seeks to the time under it, or to an event withi
 seconds of it. A menu picks 15 minutes, an hour, six hours, or 24 hours, and two buttons
 step the window earlier or later. No live view runs while recordings are open.
 
+On an iPhone held on its side the picture stands at the leading side, with the controls in a
+column beside it. Each button there takes a touch over 44 points each way at least. VoiceOver
+names each thumbnail by its time. It reads the time at the playhead as the value of the
+timeline, and moves along it a twelfth of the window at a step.
+
 On an iPhone the live views stop while the app is in the background, and start again when
-it returns. A recording is paused there. A camera list that arrives while the app is in
-the background starts no live view until the app returns.
+it returns. A recording is paused there. One that played until then plays again when the
+app returns, unless a person played or paused it meanwhile. A recording that was paused
+before stays paused. Recordings that open while the app is away wait, and play when it
+returns. A camera list that arrives while the app is in the background starts no live view
+until the app returns. A Mac app does the same while it is not seen: its window is
+minimised, hidden, wholly covered, or on another Space.
 
 No program checks how a picture looks or how a sound is heard
 (`docs/research/15-apple-clients.md` §10). A person checks these by looking and listening.
@@ -275,11 +344,14 @@ PRODUCT_BUNDLE_IDENTIFIER = an identifier no other app has
 
 ## Building the binding
 
-`just apple-ffi` builds `iris-ffi` alone as a static library for iOS, the iOS simulator, and
-macOS, at the deployment targets iOS 27.0 and macOS 27.0. It merges the two simulator libraries
-and the two macOS libraries, generates the Swift from the macOS library with the generator that
-`iris-ffi` builds, and assembles the XCFramework. It stops before any build when the graph of
-the binding holds a networking, TLS, or C crate.
+`just apple-ffi` builds `iris-ffi` alone as a static library for iOS, the iOS simulator,
+and macOS, at the deployment targets iOS 27.0 and macOS 27.0. It merges the two simulator
+libraries and the two macOS libraries, generates the Swift from the macOS library with the
+generator that `iris-ffi` builds, and assembles the XCFramework. It puts the package under
+`IrisKit/Generated/` only when it differs from the one there, and its last line says which.
+A package that is the same keeps its modification times, so the builds that follow compile
+no Swift again. It stops before any build when the graph of the binding holds a networking,
+TLS, or C crate.
 
 Run it after any change to `crates/iris-ffi` or to a crate it depends on. The generated Swift
 and the library must come from one build: the design records an app built from stale generated
@@ -291,7 +363,8 @@ no Rust toolchain (§3.5).
 
 `just apple-check` packages the binding as `just apple-ffi` does, so the Swift is checked
 against the library of the same tree. It then runs `swift format lint --strict` over the
-hand-written Swift and `swift test` over the package on macOS. It then writes the Xcode
+hand-written Swift, `swift test` over the package on macOS, and the same tests in an iPhone
+simulator that it picks (§3.27 of the design). It then writes the Xcode
 project and builds the app for macOS, the iOS simulator, and iOS, each signed with the team of
 the signing file. It stops at once when that file is absent. It stops too when the tests or a
 build print a warning of the compiler: neither command fails on one. Run it after any change
@@ -318,8 +391,8 @@ beside that file, `Iris.xcodeproj`, which git ignores.
 No test draws a view. The tests of the package cover the model the views draw, and the builds
 show that the views compile with warnings as errors.
 
-The tests run on macOS alone. `docs/research/15-apple-clients.md` §3.7 records that
-`xcodebuild test` did not start a test process in an iOS simulator.
+The tests run on macOS and in an iPhone simulator (`docs/research/15-apple-clients.md`
+§3.27).
 
 ## Handing the app its daemon
 
@@ -336,9 +409,10 @@ IRISD_TOKEN='the bearer of the daemon'
 Keep that file readable by its owner alone (`chmod 600 .env`). With both set:
 
 - `just apple-device` hands them to the app on the phone between the install and the launch.
-- `just apple-mac` builds the Mac app, hands them to it, and opens it. A Mac app that is open
-  takes them the moment they arrive, and keeps running the build it was started from: quit it
-  first to run a build made since.
+- `just apple-mac` builds the Mac app, hands them to it, and opens it. When the app cannot
+  be opened, the recipe removes the file it left for it. A Mac app that is open takes them
+  the moment they arrive, and keeps running the build it was started from: quit it first to
+  run a build made since.
 
 The app saves the bearer in the Keychain for that origin and shows the cameras live. A recipe
 prints neither value and puts neither in an argument. With neither variable set, a recipe

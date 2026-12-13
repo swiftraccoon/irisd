@@ -9,7 +9,6 @@ rust-version.workspace = true
 description = "The Apple viewer's binding: the part of iris-client its Swift calls, through UniFFI"
 
 [features]
-default = []
 # Builds the Swift generator at the UniFFI release of the library.
 bindgen = ["uniffi/cargo-metadata", "uniffi/cli"]
 

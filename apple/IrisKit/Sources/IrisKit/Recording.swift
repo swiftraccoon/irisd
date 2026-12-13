@@ -18,9 +18,11 @@ struct Recording: Sendable {
 }
 
 /// What fetches the recording of a window from the daemon, as the Linux viewer fetches one
-/// (`docs/research/15-apple-clients.md` §4). It asks for the segments of the stream, then
-/// the events of the camera page after page until the daemon has no more, then the
-/// playlists. The first refusal is the refusal of the window.
+/// (`docs/research/15-apple-clients.md` §4). It asks for the segments of the stream and
+/// then for the playlists. Beside them it asks for the events of the camera, page after
+/// page until the daemon has no more. So a window waits for the slower of the two, and not
+/// for one after the other. The refusal of the window is the first in this order, whichever
+/// arrived first: that of the segments, that of the events, that of the playlists.
 ///
 /// A window in which nothing was recorded is asked for no playlist: the daemon answers one
 /// with 404. The sound of a camera is asked for with its main stream alone. A window whose
@@ -42,7 +44,6 @@ struct RecordingLoader: Sendable {
         }
     }
 
-    /// The answer to `request`: its head and what the transport holds of its body.
     /// Keeps the footage around `event` from retention until `until`, in microseconds since
     /// the Unix epoch, or releases it when `until` is nothing. It gives `recording` with the
     /// event as the daemon lists it after the change.
@@ -64,6 +65,7 @@ struct RecordingLoader: Sendable {
         }
     }
 
+    /// The answer to `request`: its head and what the transport holds of its body.
     private func answer(to request: HttpRequest) async throws -> Received {
         try await fetcher.send(request, bearer: bearer)
     }
@@ -89,23 +91,43 @@ struct RecordingLoader: Sendable {
             head: received.head, body: received.body, window: window)
     }
 
+    /// The playlists a player is handed for the stream `kind` of `camera` in `window`: the
+    /// picture, and the sound of a main stream when the camera records sound and its
+    /// playlist arrives.
+    private func selection(
+        of camera: Camera, kind: StreamKind, in window: TimeWindow
+    ) async throws -> PlaybackSelection {
+        let video = try await playlist(of: camera.id, kind: kind, in: window)
+        var audio: VodPlaylist?
+        if kind == .main, camera.hasAudio {
+            audio = try? await playlist(of: camera.id, kind: .audio, in: window)
+        }
+        return PlaybackSelection(video: video, audio: audio)
+    }
+
+    /// The recording of the stream `kind` of `camera` in `window`. The events are fetched
+    /// beside the segments and the playlists, and joined before the timeline is made.
+    /// Throws the first refusal in the order of the segments, the events, the playlists.
     private func recording(
         of camera: Camera, kind: StreamKind, in window: TimeWindow
     ) async throws -> Recording {
+        async let listed = events(of: camera.id, in: window)
         let received = try await answer(
             to: origin.segments(camera: camera.id, kind: kind, window: window))
         let segments = try origin.checkSegments(
             head: received.head, body: received.body, window: window)
-        let events = try await events(of: camera.id, in: window)
-        var selection: PlaybackSelection?
+        // A refusal of the playlists is held until the events are in, since a refusal of
+        // the events comes before it.
+        var chosen: Result<PlaybackSelection?, any Error> = .success(nil)
         if !segments.isEmpty {
-            let video = try await playlist(of: camera.id, kind: kind, in: window)
-            var audio: VodPlaylist?
-            if kind == .main, camera.hasAudio {
-                audio = try? await playlist(of: camera.id, kind: .audio, in: window)
+            do {
+                chosen = .success(try await selection(of: camera, kind: kind, in: window))
+            } catch {
+                chosen = .failure(error)
             }
-            selection = PlaybackSelection(video: video, audio: audio)
         }
+        let events = try await listed
+        let selection = try chosen.get()
         let timeline = try Timeline(
             window: window, segments: segments, selection: selection, events: events)
         return Recording(

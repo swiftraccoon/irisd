@@ -13,8 +13,8 @@ public final class LiveTile: Identifiable {
     public let view: LiveView
     /// The layer that the picture is drawn in, which a view hosts.
     public let layer: CALayer
-    /// The sound of the tile, or nothing for a tile that plays none: a tile of the grid, and
-    /// a camera whose sound the daemon does not record.
+    /// The sound of the tile, or nothing for a camera whose sound the daemon does not record.
+    /// A tile of the grid, a view of a group, and a focused view each have a separate switch.
     public let sound: SoundSwitch?
     /// Picture in Picture of the view, which a focused view offers where the platform has
     /// it.

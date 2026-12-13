@@ -41,39 +41,83 @@ pub struct SpanExtent {
 /// # Example
 ///
 /// ```
-/// use iris_ffi::{
-///     ClientError, EventId, EventKind, EventRecord, Segment, TimeWindow,
-///     Timeline,
-/// };
 /// use iris_core::time::WallUs;
+/// use iris_ffi::{
+///     AnswerHead, ApiOrigin, ClientError, EventId, EventKind, EventRecord,
+///     PlaybackSelection, Segment, StreamKind, TimeWindow, Timeline,
+/// };
 ///
-/// // A minute in which nothing plays, with one span recorded from 10 s.
+/// // A minute in which a stream recorded one span, from 10 s to 12 s. The
+/// // playlist of the window plays that span and nothing else.
 /// let window = TimeWindow::new(0, 60_000_000)?;
 /// let span = Segment {
 ///     start: WallUs::new(10_000_000),
 ///     end: WallUs::new(12_000_000),
 ///     sealed: true,
 /// };
-/// let timeline = Timeline::new(&window, vec![span], None, Vec::new())?;
-/// // On a bar 600 wide the span lies from 100 to 120.
-/// let extents = timeline.span_extents(600.0);
-/// assert_eq!((extents[0].start_x, extents[0].end_x), (100.0, 120.0));
-/// // A range marked from 15 s to 45 s lies from 150 to 450.
-/// let (from, to) = (WallUs::new(15_000_000), WallUs::new(45_000_000));
-/// let marked = timeline.extent(from, to, 600.0);
-/// assert_eq!((marked.start_x, marked.end_x), (150.0, 450.0));
-/// // A touch at the middle of the bar is the middle of the window.
-/// assert_eq!(timeline.time_at_x(300.0, 600.0), WallUs::new(30_000_000));
-/// // The timeline was made with no event, and an event it does not hold
-/// // changes nothing.
-/// assert!(timeline.events().is_empty());
+/// let origin = ApiOrigin::parse("https://nvr.example:8443")?;
+/// let head = AnswerHead {
+///     status: 200,
+///     content_type: Some("application/vnd.apple.mpegurl".to_owned()),
+///     final_url: origin.vod_playlist("cam1", StreamKind::Sub, &window)?.url(),
+/// };
+/// let body = "#EXTM3U\n\
+///             #IRIS-FRAGMENT:WALL-US=10000000,DURATION-TICKS=180000\n\
+///             #EXTINF:2.00000,\n/api/segments/1/file.mp4\n#EXT-X-ENDLIST\n";
+/// let video = origin.check_vod_playlist(&head, Some(body.into()), &window)?;
+/// let selection = PlaybackSelection::new(&video, None);
+/// // The one event of the window, a motion at 5 s.
 /// let motion = EventRecord {
 ///     id: EventId::try_new(7).map_err(ClientError::from)?,
 ///     kind: EventKind::Named("motion".to_owned()),
 ///     nvr_time: WallUs::new(5_000_000),
 ///     retain_until: None,
 /// };
-/// assert!(timeline.replacing(motion)?.events().is_empty());
+/// let (played, events) = (Some(selection), vec![motion.clone()]);
+/// let timeline = Timeline::new(&window, vec![span], played, events)?;
+///
+/// // The time 10.5 s lies half a second into the playlist, and half a second
+/// // into the playlist is 10.5 s.
+/// let time = WallUs::new(10_500_000);
+/// assert_eq!(timeline.playlist_offset_us(time), 500_000);
+/// assert_eq!(timeline.wall_time(500_000), time);
+///
+/// // On a bar 600 wide the span lies from 100 to 120, and the motion at 50.
+/// let extents = timeline.span_extents(600.0);
+/// assert_eq!((extents[0].start_x, extents[0].end_x), (100.0, 120.0));
+/// assert_eq!(timeline.event_xs(600.0), [50.0]);
+/// // A range marked from 15 s to 45 s lies from 150 to 450.
+/// let (from, to) = (WallUs::new(15_000_000), WallUs::new(45_000_000));
+/// let marked = timeline.extent(from, to, 600.0);
+/// assert_eq!((marked.start_x, marked.end_x), (150.0, 450.0));
+/// // The middle of the window lies at the middle of the bar, and a touch
+/// // there is the middle of the window.
+/// let middle = WallUs::new(30_000_000);
+/// assert_eq!(timeline.time_to_x(middle, 600.0), 300.0);
+/// assert_eq!(timeline.time_at_x(300.0, 600.0), middle);
+/// // A minute holds no five-minute mark, so its bar has no tick. A window
+/// // of twenty minutes has a tick at each of the three inside it.
+/// assert!(timeline.tick_xs(600.0).is_empty());
+/// let longer = TimeWindow::new(0, 1_200_000_000)?;
+/// let longer = Timeline::new(&longer, Vec::new(), None, Vec::new())?;
+/// assert_eq!(longer.tick_xs(1200.0), [300.0, 600.0, 900.0]);
+///
+/// // The motion is the event nearest 5.4 s within a second, and no event
+/// // lies within a second of 7 s.
+/// let near = timeline.nearest_event(WallUs::new(5_400_000), 1_000_000);
+/// assert_eq!(near, Some(motion.clone()));
+/// let far = timeline.nearest_event(WallUs::new(7_000_000), 1_000_000);
+/// assert_eq!(far, None);
+///
+/// // The daemon answers that it keeps the motion until 90 s. The timeline
+/// // with that answer holds the event as kept, and this one stays as it was.
+/// let kept = EventRecord {
+///     retain_until: Some(WallUs::new(90_000_000)),
+///     ..motion.clone()
+/// };
+/// let replaced = timeline.replacing(kept.clone())?;
+/// assert_eq!(replaced.events(), [kept]);
+/// assert_eq!(timeline.events(), [motion]);
 /// # Ok::<(), ClientError>(())
 /// ```
 #[derive(Debug, Object)]
@@ -82,11 +126,14 @@ pub struct Timeline(TimelineModel);
 #[uniffi::export]
 impl Timeline {
     /// The timeline of `window` with the recorded spans `segments` and the
-    /// events `events`, each as the check of its answer gave it. It maps
-    /// through the timing of `selection`, the playlists that a player is
-    /// handed for the window. Without a selection nothing plays, as in a
+    /// events `events`, each as the check of its answer gave it:
+    /// [`ApiOrigin::check_segments`](crate::ApiOrigin::check_segments) the
+    /// spans, and the pages of
+    /// [`ApiOrigin::event_pages`](crate::ApiOrigin::event_pages) the events.
+    /// It maps through the timing of `selection`, the playlists that a player
+    /// is handed for the window. Without a selection nothing plays, as in a
     /// window in which nothing was recorded. The example on [`Timeline`]
-    /// makes one.
+    /// makes one that plays a span, and one that plays nothing.
     ///
     /// # Errors
     ///
@@ -114,13 +161,8 @@ impl Timeline {
     /// microseconds from the start of the playlist, as
     /// [`playlist_offset`](TimelineModel::playlist_offset) of `iris-client`
     /// maps it. A time in a gap maps to the start of the next fragment, and a
-    /// time after the last fragment to the end of the playlist.
-    ///
-    /// # Example
-    ///
-    /// The example on [`PlaybackSelection`] makes the selection of a window.
-    /// Its one fragment starts at 10 s, so 10.5 s lies half a second into
-    /// the playlist.
+    /// time after the last fragment to the end of the playlist. The example
+    /// on [`Timeline`] maps a time inside a fragment.
     #[must_use]
     pub fn playlist_offset_us(&self, time: WallUs) -> u64 {
         let offset = self.0.playlist_offset(time).get().as_micros();
@@ -131,12 +173,8 @@ impl Timeline {
     /// microseconds from its start, as
     /// [`wall_time`](TimelineModel::wall_time) of `iris-client` maps it. A
     /// position past the playlist gives the end of the last fragment, and a
-    /// timeline that plays nothing the end of the window.
-    ///
-    /// # Example
-    ///
-    /// The inverse of the example on [`Timeline::playlist_offset_us`]: half
-    /// a second into that playlist is 10.5 s.
+    /// timeline that plays nothing the end of the window. The example on
+    /// [`Timeline`] maps a position back to its time.
     #[must_use]
     pub fn wall_time(&self, offset_us: u64) -> WallUs {
         let position = PlaylistOffset::new(Duration::from_micros(offset_us));
@@ -146,13 +184,8 @@ impl Timeline {
     /// The event nearest to `time`, when it lies at most `within_us`
     /// microseconds away, as
     /// [`nearest_event`](TimelineModel::nearest_event) of `iris-client`
-    /// finds it. Of events equally near, it is the first listed.
-    ///
-    /// # Example
-    ///
-    /// The example on [`ApiOrigin::event_pages`](crate::ApiOrigin) reads a
-    /// motion at 5 s. A timeline with that event finds it from 5.4 s within
-    /// a second, and finds none from 7 s.
+    /// finds it. Of events equally near, it is the first listed. The example
+    /// on [`Timeline`] finds an event from one time, and none from another.
     #[must_use]
     pub fn nearest_event(&self, time: WallUs, within_us: u64) -> Option<EventRecord> {
         let within = Duration::from_micros(within_us);
@@ -161,12 +194,8 @@ impl Timeline {
 
     /// The x coordinate of `time` on a bar `width` wide, as
     /// [`time_to_x`](TimelineModel::time_to_x) of `iris-client` places it:
-    /// the start of the window at 0 and its end at `width`.
-    ///
-    /// # Example
-    ///
-    /// The inverse of the last step of the example on [`Timeline`]: the
-    /// middle of that window lies at 300 on a bar 600 wide.
+    /// the start of the window at 0 and its end at `width`. The example on
+    /// [`Timeline`] places the middle of a window.
     #[must_use]
     pub fn time_to_x(&self, time: WallUs, width: f64) -> f64 {
         self.0.time_to_x(time, width)
@@ -203,12 +232,8 @@ impl Timeline {
 
     /// The x coordinate of each event on a bar `width` wide, in the order of
     /// the events the timeline was made with, each where
-    /// [`Timeline::time_to_x`] places its time.
-    ///
-    /// # Example
-    ///
-    /// A timeline of the window of the example on [`Timeline`] with a motion
-    /// at 5 s gives one coordinate, 50, on a bar 600 wide.
+    /// [`Timeline::time_to_x`] places its time. The example on [`Timeline`]
+    /// places one.
     #[must_use]
     pub fn event_xs(&self, width: f64) -> Vec<f64> {
         let place = |event: &EventRecord| self.0.time_to_x(event.nvr_time, width);
@@ -216,7 +241,7 @@ impl Timeline {
     }
 
     /// The events of the timeline, in the order it was made with. The example
-    /// on [`Timeline`] counts them.
+    /// on [`Timeline`] reads them.
     #[must_use]
     pub fn events(&self) -> Vec<EventRecord> {
         self.0.events.clone()
@@ -226,7 +251,7 @@ impl Timeline {
     /// [`replace_event`](TimelineModel::replace_event) of `iris-client` puts
     /// it: what the API answers when an event is kept or released. A timeline
     /// without that event is given back as it is. The example on [`Timeline`]
-    /// replaces none of an empty timeline.
+    /// replaces one.
     ///
     /// # Errors
     ///
@@ -241,16 +266,13 @@ impl Timeline {
     /// The x coordinates of the ticks on a bar `width` wide, in order, as
     /// [`tick_xs`](TimelineModel::tick_xs) of `iris-client` gives them: one
     /// every five minutes up to a window of two hours, and every hour beyond.
-    ///
-    /// # Example
-    ///
-    /// The window of the example on [`Timeline`] is a minute long and holds
-    /// no five-minute mark, so it has no tick.
+    /// The example on [`Timeline`] reads the ticks of two windows.
     #[must_use]
     pub fn tick_xs(&self, width: f64) -> Vec<f64> {
         self.0.tick_xs(width).collect()
     }
 }
+
 #[cfg(test)]
 mod tests {
     use iris_client::api::{EventId, EventKind};

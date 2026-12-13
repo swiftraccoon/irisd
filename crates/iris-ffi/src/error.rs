@@ -39,7 +39,11 @@ pub enum ClientError {
         /// gave one.
         message: String,
     },
-    /// The answer breaks a rule of `iris-client`: any other [`ApiError`].
+    /// The answer breaks a rule of `iris-client`: any other [`ApiError`]. The
+    /// variant also carries the refusal of an argument that no answer gave.
+    /// That is a text that is no camera id, a window the API does not take, a
+    /// wait outside the range of a discovery probe, and a number that is no
+    /// event id.
     #[error("{message}")]
     Answer {
         /// The text of the refusal, with the text of each source below it.

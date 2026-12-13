@@ -9,12 +9,13 @@
 //! message. It goes from the environment into a file for its owner alone,
 //! which the step that wrote it removes or the app does.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
+
+use super::files;
 
 /// What a step prints when the environment names no daemon to hand over.
 pub(super) const NONE: &str = "no daemon handed to the app: IRISD_API and IRISD_TOKEN are not set";
@@ -80,17 +81,9 @@ impl Handed {
         let mut part = path.as_os_str().to_owned();
         part.push(".part");
         let part = PathBuf::from(part);
-        match fs::remove_file(&part) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(error).with_context(|| format!("{step}: removing an earlier handoff"));
-            }
-            _ => {}
-        }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&part)
+        files::unless_absent(fs::remove_file(&part))
+            .with_context(|| format!("{step}: removing an earlier handoff"))?;
+        let mut file = files::create_private(&part)
             .with_context(|| format!("{step}: creating the handoff"))?;
         file.write_all(self.json().as_bytes())
             .with_context(|| format!("{step}: writing the handoff"))?;

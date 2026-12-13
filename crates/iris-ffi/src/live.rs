@@ -6,7 +6,7 @@
 //! A refusal says whether the session ends or one fragment is dropped, by
 //! [`LiveError::ends_session`] of `iris-client`.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iris_client::live::{self, LIVE_MESSAGE_BYTES, LIVE_SILENCE, LiveError};
@@ -175,26 +175,100 @@ const UNKNOWN_CONFIG: &str = "the decoder configuration is of a kind this viewer
 /// an object of UniFFI is shared. A view keeps one for each feed, and resets
 /// it as each session opens.
 ///
+/// # Panics
+///
+/// A method panics when the lock is poisoned, which takes a panic in another
+/// caller that holds it. The release profile aborts at that panic instead
+/// (`panic = "abort"`).
+///
 /// # Example
 ///
 /// ```
-/// use iris_ffi::{LiveDecoder, LiveRefusal};
+/// # use std::error::Error;
+/// use std::slice;
+///
+/// use iris_client::live;
+/// use iris_core::time::WallUs;
+/// use iris_ffi::{LiveConfig, LiveDecoder, LiveItem, LiveRefusal};
+/// use iris_mp4::fragment::{FragmentHeader, Sample, encode_fragment};
+/// # use iris_mp4::boxes::BoxWriter;
+/// # use iris_mp4::init::{SampleEntry, build_init_segment};
+///
+/// // `init` is the init message of an audio feed: AAC-LC at 64 kHz in one
+/// // channel.
+/// # let mut w = BoxWriter::default();
+/// # let mp4a = w.begin(b"mp4a");
+/// # w.zeros(6);
+/// # w.u16(1); // data_reference_index
+/// # w.zeros(8);
+/// # w.u16(1); // channelcount
+/// # w.u16(16); // samplesize
+/// # w.zeros(4);
+/// # w.u32(64_000 << 16); // samplerate
+/// # let esds = w.begin_full(b"esds", 0, 0);
+/// # w.bytes(&[0x03, 22, 0, 1, 0]); // ES_Descriptor: ES_ID 1, no flags
+/// # w.bytes(&[0x04, 17, 0x40, 0x15]); // DecoderConfigDescriptor: MPEG-4 audio
+/// # w.zeros(11); // bufferSizeDB, maxBitrate, avgBitrate
+/// # w.bytes(&[0x05, 2, 0x11, 0x08]); // DecoderSpecificInfo
+/// # w.end(esds);
+/// # w.end(mp4a);
+/// # let entry = SampleEntry::audio(w.into_bytes(), "mp4a.40.2".into());
+/// # let mut init = vec![live::MSG_INIT];
+/// # init.extend_from_slice(&build_init_segment(&entry));
+///
+/// // The message of one audio frame, as the daemon builds it.
+/// let frame = Sample {
+///     data: vec![0x21; 300].into(),
+///     duration: 1440,
+///     is_sync: true,
+/// };
+/// let header = FragmentHeader {
+///     sequence: 1,
+///     decode_time: 90_000,
+///     wall: WallUs::new(5_000_000),
+/// };
+/// let encoded = encode_fragment(&header, slice::from_ref(&frame))?;
+/// let mut message = vec![live::MSG_FRAGMENT];
+/// message.extend_from_slice(&encoded.prefix);
+/// message.extend_from_slice(&frame.data);
+/// message.extend_from_slice(&encoded.trailer);
 ///
 /// let decoder = LiveDecoder::new();
-/// // A message of the type byte of a fragment, before any init segment:
-/// // nothing decodes in this session, so the viewer ends it.
-/// let refused = decoder.decode(&[0x02]);
+/// // Before any init segment nothing decodes in a session, so the viewer
+/// // ends it.
 /// let ended = LiveRefusal::Ended {
 ///     message: "live decoder has no configuration".to_owned(),
 /// };
-/// assert_eq!(refused, Err(ended.clone()));
-/// // A session opens: the decoder is reset, and still holds nothing.
-/// decoder.reset();
-/// assert_eq!(decoder.decode(&[0x02]), Err(ended));
-/// ```
+/// assert_eq!(decoder.decode(&message), Err(ended.clone()));
 ///
-/// The tests of the module read a configuration and a sample from messages
-/// built as the daemon builds them.
+/// // An init segment gives what a platform decoder is configured with.
+/// let LiveItem::Config { config } = decoder.decode(&init)? else {
+///     return Err("an init segment gives a configuration".into());
+/// };
+/// let aac = LiveConfig::Aac {
+///     audio_specific_config: vec![0x11, 0x08],
+///     sample_rate: 64_000,
+///     channels: 1,
+/// };
+/// assert_eq!(config, aac);
+///
+/// // A fragment gives its one sample as a range of the message.
+/// let LiveItem::Sample { sample } = decoder.decode(&message)? else {
+///     return Err("a fragment gives a sample".into());
+/// };
+/// let start = usize::try_from(sample.offset)?;
+/// let end = start + usize::try_from(sample.length)?;
+/// assert_eq!(message[start..end], frame.data[..]);
+/// assert_eq!((sample.decode_time, sample.duration), (90_000, 1440));
+/// assert!(sample.is_sync, "every audio frame is a sync sample");
+/// assert_eq!(sample.wall_us, Some(5_000_000));
+///
+/// // A session opens: the decoder is reset, and refuses a fragment until
+/// // the init segment of that session.
+/// decoder.reset();
+/// assert_eq!(decoder.decode(&message), Err(ended));
+/// # Ok::<(), Box<dyn Error>>(())
+/// ```
 #[derive(Debug, Default, Object)]
 pub struct LiveDecoder(Mutex<live::LiveDecoder>);
 
@@ -211,7 +285,7 @@ impl LiveDecoder {
     /// Reads one message of the live feed as the transport received it, type
     /// byte included, as [`decode`](live::LiveDecoder::decode) of
     /// `iris-client` does. The message crosses without a copy. The example
-    /// on [`LiveDecoder`] hands it one.
+    /// on [`LiveDecoder`] hands it an init segment and a fragment.
     ///
     /// # Errors
     ///
@@ -221,8 +295,12 @@ impl LiveDecoder {
     /// also a configuration of a kind this crate does not know.
     /// [`LiveRefusal::Dropped`] for a fragment the viewer drops: one that
     /// cannot be read, and one before the sync sample the decoder awaits.
+    ///
+    /// # Panics
+    ///
+    /// When the lock is poisoned (see [`LiveDecoder`]).
     pub fn decode(&self, message: &[u8]) -> Result<LiveItem, LiveRefusal> {
-        let mut decoder = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut decoder = self.0.lock().expect("live decoder");
         match decoder.decode(message)? {
             live::LiveItem::Config(DecoderConfig::Hevc(hevc)) => Ok(LiveItem::Config {
                 config: LiveConfig::Hevc {
@@ -262,11 +340,12 @@ impl LiveDecoder {
     /// Forgets the configuration, as [`reset`](live::LiveDecoder::reset) of
     /// `iris-client` does. A view calls it as each session opens. The
     /// example on [`LiveDecoder`] resets one.
+    ///
+    /// # Panics
+    ///
+    /// When the lock is poisoned (see [`LiveDecoder`]).
     pub fn reset(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .reset();
+        self.0.lock().expect("live decoder").reset();
     }
 }
 
@@ -647,6 +726,38 @@ mod tests {
     #[test]
     fn the_swift_tests_read_the_fragment_built_here_that_is_no_sync_frame() {
         assert!(swift_messages().contains(&hex(&small_fragment(/* is_sync */ false))));
+    }
+
+    /// A decoder whose lock is poisoned: a thread panicked while it held the
+    /// lock.
+    fn poisoned() -> Arc<LiveDecoder> {
+        let decoder = LiveDecoder::new();
+        let held = Arc::clone(&decoder);
+        let holder = thread::spawn(move || {
+            let _guard = held.0.lock().expect("live decoder");
+            panic!("a panic that holds the lock");
+        });
+        assert!(holder.join().is_err());
+        decoder
+    }
+
+    /// Whether `call` panics.
+    fn panics(call: impl FnOnce() + Send + 'static) -> bool {
+        thread::spawn(call).join().is_err()
+    }
+
+    #[test]
+    fn a_decoder_whose_lock_is_poisoned_decodes_nothing() {
+        let decoder = poisoned();
+        assert!(panics(move || {
+            let _ = decoder.decode(&hevc_init());
+        }));
+    }
+
+    #[test]
+    fn a_decoder_whose_lock_is_poisoned_is_not_reset() {
+        let decoder = poisoned();
+        assert!(panics(move || decoder.reset()));
     }
 
     #[test]

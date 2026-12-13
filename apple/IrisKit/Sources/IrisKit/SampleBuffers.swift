@@ -36,6 +36,11 @@ private func mark(_ buffer: CMSampleBuffer, _ key: CFString) {
     else {
         return
     }
+    // SAFETY: the array holds one mutable dictionary for each sample of the buffer, and the
+    // count checked above says that one is at index 0, so the pointer is that of a
+    // `CFMutableDictionary`. The array keeps the dictionary, and `buffer` the array, for
+    // longer than this call. The dictionary retains the key and the value that it is
+    // handed, and both live through the call, so neither pointer needs a retain here.
     let first = unsafeBitCast(CFArrayGetValueAtIndex(all, 0), to: CFMutableDictionary.self)
     CFDictionarySetValue(
         first, Unmanaged.passUnretained(key).toOpaque(),
@@ -50,6 +55,10 @@ private func blockBuffer(
     over message: Data, offset: Int, length: Int
 ) throws(SampleBufferError) -> CMBlockBuffer {
     let held = message as NSData
+    // SAFETY: the retain taken here is given back once. A block buffer that was made calls
+    // `FreeBlock` once, when it frees its block, with the `refCon` set here, which is the
+    // pointer of this retain and of an `NSData`. When none was made, the release below
+    // gives it back. `FreeBlock` captures nothing, as a function of C must.
     let retained = Unmanaged.passRetained(held)
     var source = CMBlockBufferCustomBlockSource(
         version: kCMBlockBufferCustomBlockSourceVersion, AllocateBlock: nil,
@@ -59,12 +68,21 @@ private func blockBuffer(
             }
         }, refCon: retained.toOpaque())
     var made: CMBlockBuffer?
+    // SAFETY: the bytes of `held` stay where they are, unchanged, while `held` lives: an
+    // `NSData` made of a `Data` is immutable. The retain above keeps `held` until the block
+    // buffer frees its block, so the pointer outlives every reader of the buffer. The call
+    // takes a mutable pointer by its form alone: nothing here writes through it, and a
+    // receiver of the sample reads the block. `FreeBlock` alone frees the block: beside a
+    // custom block source the call uses no allocator, and the one named is the null one.
+    // The caller has checked that `offset` and `length` name a range inside the message,
+    // whose length is `held.length`.
     let status = CMBlockBufferCreateWithMemoryBlock(
         allocator: nil, memoryBlock: UnsafeMutableRawPointer(mutating: held.bytes),
         blockLength: held.length, blockAllocator: kCFAllocatorNull, customBlockSource: &source,
         offsetToData: offset, dataLength: length, flags: 0, blockBufferOut: &made)
     guard status == noErr, let made else {
-        // No block buffer took the message, so nothing will free it.
+        // SAFETY: no block buffer took the message, so `FreeBlock` never runs for it, and
+        // this release is the one that gives back the retain taken above.
         retained.release()
         throw .sample(status)
     }
@@ -124,6 +142,10 @@ func readySample(
     _ sample: LiveSample, in message: Data, format: CMFormatDescription, showing: Showing
 ) throws(SampleBufferError) -> ReadySample {
     let buffer = try sampleBuffer(of: sample, in: message, format: format, showing: showing)
+    // SAFETY: the buffer was made on the line above and is handed over here, and nothing
+    // else refers to it. So nothing changes the buffer once it is ready: its attachments
+    // were set as it was made. Its data are present, in a block buffer over the bytes of
+    // the message, so it is ready for a receiver.
     return ReadySample(buffer: CMReadySampleBuffer(unsafeBuffer: buffer), sample: sample)
 }
 

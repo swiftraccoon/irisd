@@ -26,6 +26,8 @@ private final class ScriptedDaemon: Fetching {
 
     private let replies: [String: Answered]
     private let sent = Mutex<[Sent]>([])
+    /// The paths whose requests wait for their answers.
+    private let held = Mutex<Set<String>>([])
 
     /// Each request, in order.
     var requests: [Sent] { sent.withLock { $0 } }
@@ -36,6 +38,23 @@ private final class ScriptedDaemon: Fetching {
     /// other.
     init(_ replies: [String: Answered]) {
         self.replies = replies
+    }
+
+    /// The requests of `path` wait for their answers until `release()`.
+    func hold(_ path: String) {
+        held.withLock { _ = $0.insert(path) }
+    }
+
+    /// Answers the requests that wait, and holds none after.
+    func release() {
+        held.withLock { $0 = [] }
+    }
+
+    /// Waits until a request of `path` was sent, for a second at most.
+    func asked(_ path: String) async {
+        for _ in 0..<200 where !paths.contains(path) {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     /// The reply to the request of `path` with `query`.
@@ -58,6 +77,9 @@ private final class ScriptedDaemon: Fetching {
                 Sent(
                     path: url.path, query: query, token: bearer.token,
                     body: request.body()))
+        }
+        while held.withLock({ $0.contains(url.path) }) {
+            try? await Task.sleep(for: .milliseconds(2))
         }
         let reply = reply(path: url.path, query: query)
         switch reply {
@@ -157,10 +179,18 @@ private func recorded(with path: String, _ reply: Answered) -> [String: Answered
     recorded.merging([path: reply]) { _, replaced in replaced }
 }
 
-@Test func aWindowIsAskedForItsSegmentsItsEventsThenItsPlaylists() async throws {
+/// The events are asked for beside the rest, so the order of the requests is read apart
+/// from them, and the events apart from the rest.
+@Test func aWindowIsAskedForItsSegmentsThenItsPlaylists() async throws {
     let daemon = ScriptedDaemon(recorded)
     _ = try await load(daemon)
-    #expect(daemon.paths == [segmentsPath, eventsPath, eventsPath, videoPath, audioPath])
+    #expect(daemon.paths.filter { $0 != eventsPath } == [segmentsPath, videoPath, audioPath])
+}
+
+@Test func aWindowIsAskedForItsEventsUntilAPageHoldsNone() async throws {
+    let daemon = ScriptedDaemon(recorded)
+    _ = try await load(daemon)
+    #expect(daemon.paths.filter { $0 == eventsPath }.count == 2)
 }
 
 @Test func eachRequestOfAWindowCarriesTheBearer() async throws {
@@ -196,7 +226,8 @@ private func recorded(with path: String, _ reply: Answered) -> [String: Answered
         Issue.record("the load passed a refusal of a later page")
         return
     }
-    #expect(daemon.paths == [segmentsPath, eventsPath, eventsPath])
+    // No page is asked for after the one that was refused.
+    #expect(daemon.paths.filter { $0 == eventsPath }.count == 2)
 }
 
 @Test func aPageThatRepeatsIsTheRefusalOfTheWindow() async throws {
@@ -204,6 +235,41 @@ private func recorded(with path: String, _ reply: Answered) -> [String: Answered
     let daemon = ScriptedDaemon(replies)
     let result = try await load(daemon)
     #expect(refusal(of: result) == .answer("events are out of order in response"))
+}
+
+@Test func thePlaylistIsAskedForWhileTheEventsAreFetched() async throws {
+    let daemon = ScriptedDaemon(recorded)
+    daemon.hold(eventsPath)
+    let loading = Task { try await load(daemon) }
+    await daemon.asked(videoPath)
+    #expect(daemon.paths.contains(videoPath))
+    daemon.release()
+    _ = try await loading.value
+}
+
+@Test func aRefusalOfTheSegmentsComesBeforeARefusalOfTheEventsThatArrivedFirst() async throws {
+    let refused = Answered.answer(401, json, #"{"error":"the bearer is not valid"}"#)
+    var replies = recorded(with: segmentsPath, refused)
+    replies[eventsPath] = .answer(500, json, "{}")
+    let daemon = ScriptedDaemon(replies)
+    daemon.hold(segmentsPath)
+    let loading = Task { try await load(daemon) }
+    await daemon.asked(eventsPath)
+    daemon.release()
+    let message = "listing the segments failed with 401 Unauthorized: the bearer is not valid"
+    #expect(refusal(of: try await loading.value) == .bearerRefused(message))
+}
+
+@Test func aRefusalOfTheEventsComesBeforeARefusalOfThePlaylistThatArrivedFirst() async throws {
+    var replies = recorded(with: eventsPath, .answer(500, json, "{}"))
+    replies[videoPath] = .answer(404, json, #"{"error":"none"}"#)
+    let daemon = ScriptedDaemon(replies)
+    daemon.hold(eventsPath)
+    let loading = Task { try await load(daemon) }
+    await daemon.asked(videoPath)
+    daemon.release()
+    let message = "listing the events failed with 500 Internal Server Error"
+    #expect(refusal(of: try await loading.value) == .refused(message))
 }
 
 @Test func aRecordingHoldsWhatTheStreamRecorded() async throws {
@@ -269,7 +335,7 @@ private func recorded(with path: String, _ reply: Answered) -> [String: Answered
 @Test func aWindowWithNothingRecordedIsAskedForNoPlaylist() async throws {
     let daemon = ScriptedDaemon(recorded(with: segmentsPath, .answer(200, json, "[]")))
     _ = try await load(daemon)
-    #expect(daemon.paths == [segmentsPath, eventsPath, eventsPath])
+    #expect(daemon.paths.sorted() == [segmentsPath, eventsPath, eventsPath].sorted())
 }
 
 @Test func aWindowWithNothingRecordedStillMarksItsEvents() async throws {
@@ -285,11 +351,11 @@ private func recorded(with path: String, _ reply: Answered) -> [String: Answered
     #expect(refusal(of: try await load(daemon)) == .bearerRefused(message))
 }
 
-@Test func aRefusalOfTheSegmentsEndsTheLoad() async throws {
+@Test func aRefusalOfTheSegmentsAsksForNoPlaylist() async throws {
     let refused = Answered.answer(401, json, #"{"error":"the bearer is not valid"}"#)
     let daemon = ScriptedDaemon(recorded(with: segmentsPath, refused))
     _ = try await load(daemon)
-    #expect(daemon.paths == [segmentsPath])
+    #expect(daemon.paths.filter { $0 != eventsPath } == [segmentsPath])
 }
 
 @Test func aRefusalOfTheEventsIsTheRefusalOfTheWindow() async throws {
@@ -421,4 +487,22 @@ private func kept(
     let daemon = ScriptedDaemon(recorded(with: retainPath, .failure(.timedOut)))
     let after = try await kept(daemon).after
     #expect(refusal(of: after) == .notAnswering(origin: "https://nvr.example:8443/"))
+}
+
+/// The sample recording as a daemon would answer it whose playlists time their first
+/// fragment at the start of the range of time. The check of the playlist takes it, since a
+/// later fragment is inside the window.
+func recordingWithAFragmentAtTheStartOfTime() async throws -> Recording {
+    func early(_ path: String) -> String {
+        playlist(path).replacingOccurrences(
+            of: "WALL-US=10000000", with: "WALL-US=-9223372036854775808")
+    }
+    var replies = recorded
+    replies[videoPath] = .answer(200, m3u8, early("/api/segments"))
+    replies[audioPath] = .answer(200, m3u8, early("/api/sound"))
+    let loader = RecordingLoader(
+        origin: try ApiOrigin.parse(text: "https://nvr.example:8443"),
+        bearer: try #require(Bearer("sentinel-token")), fetcher: ScriptedDaemon(replies))
+    let window = try TimeWindow(fromUs: 0, toUs: 3_600_000_000)
+    return try await loader.load(camera: front, kind: .main, window: window).get()
 }

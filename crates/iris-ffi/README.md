@@ -7,15 +7,17 @@ adapts a shape that UniFFI cannot export, and it fixes the plain-HTTP policy of 
 
 ## What it provides
 
-- `ApiOrigin` — the origin of the daemon's API, parsed under `PlainHttp::PrivateAddresses`:
-  `https` at any host, and plain HTTP only on the loopback or at an address of a private or
-  shared range. It gives its URL as text, whether it is encrypted, and the request of the
-  camera list. It checks the answer to that request as `iris-client` does, from the head and
-  the body that the transport hands back. It gives the URL of the live feed of a stream of a
-  camera, under `ws` or `wss`.
-- `HttpRequest` — a request that `iris-client` built. It gives its method and its URL as text,
-  and how long the transport waits for the answer. From the status and the content type of an
-  answer, it says what the transport reads of the body.
+- `ApiOrigin` — the origin of the daemon's API. `ApiOrigin::parse(text)` parses it under
+  `PlainHttp::PrivateAddresses`: `https` at any host, and plain HTTP only on the loopback or
+  at an address of a private or shared range. `url()` gives its URL as text, `is_encrypted()`
+  whether it is encrypted, and `cameras()` the request of the camera list.
+  `check_cameras(head, body)` checks the answer to that request as `iris-client` does, from
+  the head and the body that the transport hands back. `live_url(camera, kind)` gives the URL
+  of the live feed of a stream of a camera, under `ws` or `wss`.
+- `HttpRequest` — a request that `iris-client` built. `method()` and `url()` give its method
+  and its URL as text, and `body()` the body it sends, when it sends one. `read_idle()` gives
+  how long the transport waits for the answer. `body_to_read(status, content_type)` says,
+  from the status and the content type of an answer, what the transport reads of the body.
 - `BodyRead` — that decision, the enum of `iris-client`: nothing, the message of a refusal up
   to a bound, or the value of the call up to a bound.
 - `AnswerHead` — the head of an answer as a record of owned values: the status, the content
@@ -55,8 +57,8 @@ adapts a shape that UniFFI cannot export, and it fixes the plain-HTTP policy of 
   `SoundClock::holding_picture()` from the first fragment of the picture.
 - `TimeWindow` — a time window `[from, to)` of a recording, the window of `iris-client`
   behind an object. It is made from two counts of microseconds since the Unix epoch, and a
-  window the API does not take is refused as it is made. A wall-clock time crosses as that
-  count.
+  window the API does not take is refused as it is made. `from_us()` and `to_us()` give its
+  two ends as those counts. A wall-clock time crosses as that count.
 - `ApiOrigin::segments(camera, kind, window)` and `check_segments(head, body, window)` — the
   request of the spans a stream recorded in a window, and the check of its answer. The check
   gives each `Segment`: its start, its end, and whether the daemon has closed its file.
@@ -67,6 +69,9 @@ adapts a shape that UniFFI cannot export, and it fixes the plain-HTTP policy of 
   `iris-client` reads (`MAX_WINDOW_EVENTS`, 100,000), in pages of its `EVENT_PAGE` (2,000).
   The pages give each `EventRecord`: its id, its `EventKind`, its time, and until when its
   footage is kept. `event_label(kind)` gives the text a viewer shows for a kind.
+- `EventId` — the id of an event, the type of `iris-client`. It crosses as its number. A
+  number that is not positive is no id: its lift fails with a `ClientError`, which UniFFI
+  returns as the error of the call.
 - `ApiOrigin::vod_playlist(camera, kind, window)` and `check_vod_playlist(head, body, window)`
   — the request of the VOD playlist of a stream for a window, and the check of its answer.
   The check gives a `VodPlaylist`: the playlist with its timing read and each reference an
@@ -77,12 +82,14 @@ adapts a shape that UniFFI cannot export, and it fixes the plain-HTTP policy of 
   opens, `names()` lists each name, `body(name)` gives a body, copied, and `has_audio()`
   says whether the entry is the multivariant playlist of the two.
 - `Timeline` — the timeline of a window, the model of `iris-client` behind an object, made
-  from the window, its segments, its events, and the selection it plays. It maps a
-  wall-clock time to a position of the playlist in microseconds and back, and finds the
-  event nearest a time. On a bar of a width it gives the x of a time and the time at an x.
-  It gives the extent of each span as a `SpanExtent`, the x of each event, and the x of each
-  tick. `extent(from, to, width)` gives the extent of any range, held to the window, for the
-  range between two export marks.
+  from the window, its segments, its events, and the selection it plays.
+  `playlist_offset_us(time)` maps a wall-clock time to a position of the playlist in
+  microseconds, and `wall_time(offset_us)` maps a position back.
+  `nearest_event(time, within_us)` finds the event nearest a time. On a bar of a width,
+  `time_to_x(time, width)` gives the x of a time and `time_at_x(x, width)` the time at an x.
+  `span_extents(width)` gives the extent of each span as a `SpanExtent`, `event_xs(width)`
+  the x of each event, and `tick_xs(width)` the x of each tick. `extent(from, to, width)`
+  gives the extent of any range, held to the window, for the range between two export marks.
 - `export_window(mark_in, mark_out)` — the range of an export from the two marks a person
   sets, as a `TimeWindow`. There is none unless both are set and the out mark is after the in
   mark. Marks over seven days apart are refused with the text to show.
@@ -95,6 +102,8 @@ adapts a shape that UniFFI cannot export, and it fixes the plain-HTTP policy of 
   `iris-mp4`, every checksum verified. It is the one place the crate reads a file. A system
   can end a download without an error on a body the daemon cut short
   (`docs/research/15-apple-clients.md` §3.11), so a viewer keeps a file once this passes.
+  The read is bounded. The scan takes 1,048,576 fragments at most. A file whose init segment
+  is longer than 9 MiB is refused as damaged at its first byte, with that segment unread.
 - `ApiOrigin::retain_event(id, until)` and `ApiOrigin::check_retain_event(head, body, id)` —
   the request that keeps the footage around an event until a time, or releases it when
   there is none, and the check of its answer. The check gives the event as the daemon lists
@@ -159,12 +168,19 @@ fn main() -> Result<(), ClientError> {
   panics, and the release profile aborts on a panic.
 - No export takes a `CameraId` from Swift. The lift of one refuses a text that is no camera
   id, and UniFFI reports that failure as an internal error, which a function that cannot
-  throw turns into a crash in Swift. `ApiOrigin::live_url` therefore takes the id as text and
-  refuses a text that is no camera id as `ClientError::Answer`.
+  throw turns into a crash in Swift. Each export that names a camera therefore takes the id
+  as text and refuses a text that is no camera id as `ClientError::Answer`.
+- An object that holds a lock never reads through a poisoned one: `LiveDecoder`, `Reconnect`,
+  `SoundClock`, and `EventPages` panic when their lock is poisoned. Only a panic in a caller
+  that holds the lock poisons it, and the release profile aborts at that panic.
 - An answer whose URL does not parse is refused as an answer from another origin: a text that
   is no URL is on no origin.
-- The crate names `iris-mp4` for one type, the decoder configuration that the live decoder of
-  `iris-client` gives. Every rule it applies stays one of `iris-client`.
+- The crate names `iris-mp4` for two things. One is the decoder configuration that the live
+  decoder of `iris-client` gives. The other is the scan of a file, with its options and its
+  report, which `check_export_file` hands to `export_file::check` of `iris-client`. Every
+  rule it applies stays one of `iris-client`. The two bounds of that read are the crate's,
+  since `iris-client` reads no file: the most fragments of a scan, and the most bytes of an
+  init segment.
 - A decoder configuration of a kind this crate does not know ends the session. `iris-mp4` has
   two kinds, so no test reaches that arm.
 - The crate depends on no networking, TLS, or C crate. `uniffi` is pinned to one release,
@@ -172,17 +188,56 @@ fn main() -> Result<(), ClientError> {
 
 ## Tests and measurements
 
-The `tests` module of each source file holds one test for each behaviour. They parse an origin
-under the policy at an `https` host, on the loopback, at a private address, and at a public one.
-They read the text of a refusal with its sources. They read the request of the camera list, and
-what is read of an answer that is a list, a refusal, and a redirect. One test wraps a keyframe
-request of `iris-client` to show that the content type reaches its rule, since the content type
-changes nothing for a camera list. They check a camera list and a refused status with the
-message of the daemon. They check an answer from another origin, a URL that does not parse, a
-value with no body, and a body that does not decode. Two tests lower and lift a camera id
-through the traits of UniFFI. The example of the crate documentation and the example above run
-as doctests. `cargo test -p iris-ffi --locked` builds the crate alone, so the features it is
-tested with are those of the Apple build and not those another crate of the workspace turns on.
+The `tests` module of each source file holds one test for each behaviour, and asserts the value
+or the text that Swift receives. `src/stream.rs` holds one declaration and no test.
+
+- `src/origin.rs` — an origin parsed under the policy at an `https` host, on the loopback, at a
+  private address, and at a public one, and the texts of its refusals. The live URL under
+  `ws` and under `wss`, with the name of each stream kind in it. The check of a camera list,
+  and each refusal of that check. The refusals are a refused status with the message of the
+  daemon, an answer from another origin, a URL that does not parse, a value with no body, and
+  a body that does not decode.
+- `src/error.rs` — the variant that each refusal of `iris-client` crosses as, and the text of a
+  refusal with its sources.
+- `src/request.rs` — the request of the camera list, and what is read of an answer that is a
+  list, a refusal, and a redirect. One test wraps a keyframe request of `iris-client` to show
+  that the content type reaches its rule, since the content type changes nothing for a camera
+  list.
+- `src/camera.rs` — a camera id lowered and lifted through the traits of UniFFI.
+- `src/live.rs` — the limit of a message, the limit of silence, and the timescale. The
+  configuration that an HEVC and an AAC init message give, and the sample of a fragment with
+  its range and its times. Each refusal that ends a session, and each that drops a fragment.
+  The messages that the Swift tests read are the ones these tests build. A decoder shared by
+  two threads reads for both.
+- `src/reconnect.rs` — the pause after each ending of a session, the back-off from an
+  oversized frame, and the audio feed that connects no more.
+- `src/sound.rs` — what a fragment of each feed places in a clock of either kind, a feed that
+  restarts, and the times a clock takes nothing from.
+- `src/window.rs` — the windows that are made and the windows that are refused, at each bound.
+- `src/segments.rs`, `src/playback.rs`, and `src/thumbnails.rs` — the request of the segments,
+  of a VOD playlist, and of a keyframe, with the check of each answer and its refusals. The
+  bodies of a selection with sound and without, and the slots of a strip of thumbnails.
+- `src/events.rs` — the pages of a window from the first request to the end, the limit of
+  events, and a page that is refused. The request that keeps an event and the one that
+  releases it, with the check of the answer. An event id lowered and lifted.
+- `src/timeline.rs` — a time mapped to a position of the playlist and back, the extents of
+  spans and of ranges, the x of each event and tick, the nearest event, and an event replaced.
+- `src/provisioning.rs` — a discovery probe with the bounds of its wait, the stream lookup, the
+  request that adds a camera and the one that removes it, and the check of each answer. The
+  `Debug` output of a request and of the profiles shows no password. The label of a
+  discovered camera, and the port that follows a scheme.
+- `src/export.rs` — the range between two marks, the request of an export, the check of its
+  answer, and the name of its file. The check of a file that is whole, cut at a fragment, cut
+  inside one, changed in a byte, empty, and absent. A file at each of the two bounds of the
+  read, and past it.
+
+In each module that holds a lock, a test of each method shows that it panics on a poisoned
+lock. Each request that names a camera, and the name of an export file, has a test of a text
+that is no camera id.
+
+The examples of the rustdoc and the example above run as doctests.
+`cargo test -p iris-ffi --locked` builds the crate alone, so the features it is tested with are
+those of the Apple build and not those another crate of the workspace turns on.
 
 ## Further reading
 

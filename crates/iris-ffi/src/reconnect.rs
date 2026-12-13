@@ -2,7 +2,7 @@
 //! `iris-client` behind an object. The feed of the viewer keeps one for its
 //! life, tells it how each session ended, and does what it answers.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iris_client::live::{self, SessionEnd};
@@ -11,7 +11,7 @@ use uniffi::{Enum, Object};
 
 /// How a live session ended: [`SessionEnd`] of `iris-client`, declared here
 /// so that UniFFI exports it. A variant that `iris-client` adds fails this
-/// declaration at compile time. The example on [`Reconnect`] hands over two.
+/// declaration at compile time. The example on [`Reconnect`] hands over three.
 #[uniffi::remote(Enum)]
 pub enum SessionEnd {
     /// The daemon closed the socket, or the connection ended.
@@ -50,6 +50,12 @@ pub enum Next {
 /// While the frames of the stream exceed the limit of a message, the pause
 /// starts at 2 s and doubles to 60 s. An audio feed that the daemon answers
 /// with 404 connects no more.
+///
+/// # Panics
+///
+/// A method panics when the lock is poisoned, which takes a panic in another
+/// caller that holds it. The release profile aborts at that panic instead
+/// (`panic = "abort"`).
 ///
 /// # Example
 ///
@@ -92,34 +98,36 @@ impl Reconnect {
     /// feed calls it when the view took a fragment of the session, before
     /// [`Reconnect::after`] for that session. The example on [`Reconnect`]
     /// calls it.
+    ///
+    /// # Panics
+    ///
+    /// When the lock is poisoned (see [`Reconnect`]).
     pub fn delivered(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .delivered();
+        self.0.lock().expect("reconnect policy").delivered();
     }
 
     /// Whether the feed backs off from an oversized frame, as
     /// [`is_backing_off`](live::Reconnect::is_backing_off) of `iris-client`
     /// says. The example on [`Reconnect`] reads it.
+    ///
+    /// # Panics
+    ///
+    /// When the lock is poisoned (see [`Reconnect`]).
     #[must_use]
     pub fn is_backing_off(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_backing_off()
+        self.0.lock().expect("reconnect policy").is_backing_off()
     }
 
     /// What the feed does after a session that ended as `end`, as
     /// [`after`](live::Reconnect::after) of `iris-client` decides. The
     /// example on [`Reconnect`] hands it three endings.
+    ///
+    /// # Panics
+    ///
+    /// When the lock is poisoned (see [`Reconnect`]).
     #[must_use]
     pub fn after(&self, end: SessionEnd) -> Next {
-        let next = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .after(end);
+        let next = self.0.lock().expect("reconnect policy").after(end);
         match next {
             live::Next::Retry(pause) => Next::Retry { pause },
             live::Next::Stop => Next::Stop,
@@ -129,6 +137,8 @@ impl Reconnect {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use super::*;
 
     /// A retry after `seconds`.
@@ -191,6 +201,46 @@ mod tests {
         let _ = policy.after(SessionEnd::Oversized);
         policy.delivered();
         assert_eq!(policy.after(SessionEnd::Oversized), retry(2));
+    }
+
+    /// A policy whose lock is poisoned: a thread panicked while it held the
+    /// lock.
+    fn poisoned() -> Arc<Reconnect> {
+        let policy = Reconnect::new(StreamKind::Main);
+        let held = Arc::clone(&policy);
+        let holder = thread::spawn(move || {
+            let _guard = held.0.lock().expect("reconnect policy");
+            panic!("a panic that holds the lock");
+        });
+        assert!(holder.join().is_err());
+        policy
+    }
+
+    /// Whether `call` panics.
+    fn panics(call: impl FnOnce() + Send + 'static) -> bool {
+        thread::spawn(call).join().is_err()
+    }
+
+    #[test]
+    fn a_policy_whose_lock_is_poisoned_notes_no_delivery() {
+        let policy = poisoned();
+        assert!(panics(move || policy.delivered()));
+    }
+
+    #[test]
+    fn a_policy_whose_lock_is_poisoned_does_not_say_whether_it_backs_off() {
+        let policy = poisoned();
+        assert!(panics(move || {
+            let _ = policy.is_backing_off();
+        }));
+    }
+
+    #[test]
+    fn a_policy_whose_lock_is_poisoned_decides_nothing() {
+        let policy = poisoned();
+        assert!(panics(move || {
+            let _ = policy.after(SessionEnd::Closed);
+        }));
     }
 
     #[test]

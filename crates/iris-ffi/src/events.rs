@@ -1,11 +1,15 @@
-//! The pages of the events of a camera in a window, as Swift reads them: the
-//! request of each page, the answer it takes, and the events read so far.
-//! The pages read at most
+//! The events of a camera, as Swift reads and keeps them. The pages of the
+//! events of a window give the request of each page, take its answer, and
+//! hold the events read so far. The pages read at most
 //! [`MAX_WINDOW_EVENTS`](iris_client::api::MAX_WINDOW_EVENTS)
 //! events of the window in pages of
-//! [`EVENT_PAGE`](iris_client::api::EVENT_PAGE).
+//! [`EVENT_PAGE`](iris_client::api::EVENT_PAGE). To keep an event the module
+//! gives the request that keeps the footage around it, or releases it, and
+//! the check of its answer. The example on [`ApiOrigin::event_pages`] reads
+//! the pages of a window, and the example on [`ApiOrigin::retain_event`]
+//! keeps an event.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use iris_client::api::{self, Call, EventId, EventKind, EventRecord, Retention, answer};
 use iris_client::origin;
@@ -92,6 +96,12 @@ pub fn event_label(kind: EventKind) -> String {
 /// events read so far, oldest first. [`EventPages::reached_limit`] says
 /// whether the list stopped at the most events a viewer reads. The example
 /// on [`ApiOrigin::event_pages`] drives them to their end.
+///
+/// # Panics
+///
+/// A method panics when the lock is poisoned, which takes a panic in another
+/// caller that holds it. The release profile aborts at that panic instead
+/// (`panic = "abort"`).
 #[derive(Debug, Object)]
 pub struct EventPages {
     /// The origin of the daemon's API that the pages ask.
@@ -104,11 +114,15 @@ pub struct EventPages {
 impl EventPages {
     /// The request of the next page, or nothing once the list is finished.
     /// The example on [`ApiOrigin::event_pages`] runs it.
+    ///
+    /// # Panics
+    ///
+    /// When the lock is poisoned (see [`EventPages`]).
     #[must_use]
     pub fn request(&self) -> Option<Arc<HttpRequest>> {
         self.pages
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .expect("event pages")
             .request(&self.origin)
             .map(|request| Arc::new(HttpRequest::new(request)))
     }
@@ -124,12 +138,16 @@ impl EventPages {
     /// [`ClientError::Answer`] for an answer that breaks a rule of
     /// `iris-client`, or whose URL is no URL. A refused answer leaves the
     /// pages as they were. The example on [`ApiOrigin::event_pages`] runs it.
+    ///
+    /// # Panics
+    ///
+    /// When the lock is poisoned (see [`EventPages`]).
     #[expect(
         clippy::needless_pass_by_value,
         reason = "UniFFI lifts each argument by value"
     )]
     pub fn answer(&self, head: &AnswerHead, body: Option<Vec<u8>>) -> Result<(), ClientError> {
-        let mut pages = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut pages = self.pages.lock().expect("event pages");
         head.checked(Call::Events, body.as_deref(), |answer| {
             pages.answer(&self.origin, answer)
         })
@@ -138,23 +156,24 @@ impl EventPages {
     /// Whether the list stopped at the most events of a window that a viewer
     /// reads, [`MAX_WINDOW_EVENTS`](iris_client::api::MAX_WINDOW_EVENTS).
     /// The example on [`ApiOrigin::event_pages`] reads it.
+    ///
+    /// # Panics
+    ///
+    /// When the lock is poisoned (see [`EventPages`]).
     #[must_use]
     pub fn reached_limit(&self) -> bool {
-        self.pages
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .reached_limit()
+        self.pages.lock().expect("event pages").reached_limit()
     }
 
     /// The events read so far, oldest first, whether or not the list is
     /// finished. The example on [`ApiOrigin::event_pages`] reads one.
+    ///
+    /// # Panics
+    ///
+    /// When the lock is poisoned (see [`EventPages`]).
     #[must_use]
     pub fn events(&self) -> Vec<EventRecord> {
-        self.pages
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .events()
-            .to_vec()
+        self.pages.lock().expect("event pages").events().to_vec()
     }
 }
 
@@ -295,109 +314,9 @@ impl ApiOrigin {
 }
 
 #[cfg(test)]
-mod keeping {
-    use super::*;
-
-    /// The origin of these tests.
-    fn origin() -> Arc<ApiOrigin> {
-        ApiOrigin::parse("https://nvr.example:8443").expect("an origin")
-    }
-
-    /// The event 7.
-    fn seven() -> EventId {
-        EventId::try_new(7).expect("an id")
-    }
-
-    /// The head of an answer with `status` from the URL of the request.
-    fn head(status: u16) -> AnswerHead {
-        AnswerHead {
-            status,
-            content_type: Some("application/json".to_owned()),
-            final_url: "https://nvr.example:8443/api/events/7/retain".to_owned(),
-        }
-    }
-
-    /// The event `id` as the daemon lists it, kept until `until`.
-    fn event(id: i64, until: &str) -> Vec<u8> {
-        format!(r#"{{"id":{id},"kind":"motion","nvr_time":5000000,"retain_until_us":{until}}}"#)
-            .into_bytes()
-    }
-
-    #[test]
-    fn an_event_is_kept_with_a_post_at_its_path() {
-        let request = origin()
-            .retain_event(seven(), Some(WallUs::new(90_000_000)))
-            .expect("a request");
-        assert_eq!(
-            (request.method(), request.url()),
-            (
-                "POST".to_owned(),
-                "https://nvr.example:8443/api/events/7/retain".to_owned()
-            )
-        );
-    }
-
-    #[test]
-    fn the_body_of_a_keep_holds_the_time_as_text() {
-        let request = origin()
-            .retain_event(seven(), Some(WallUs::new(90_000_000)))
-            .expect("a request");
-        assert_eq!(request.body(), Some(br#"{"until":"90000000"}"#.to_vec()));
-    }
-
-    #[test]
-    fn the_body_of_a_release_holds_null() {
-        let request = origin().retain_event(seven(), None).expect("a request");
-        assert_eq!(request.body(), Some(br#"{"until":null}"#.to_vec()));
-    }
-
-    #[test]
-    fn a_request_that_sends_nothing_has_no_body() {
-        assert_eq!(origin().cameras().body(), None);
-    }
-
-    #[test]
-    fn the_answer_of_a_keep_gives_the_event_as_it_is_kept() {
-        let kept = origin()
-            .check_retain_event(&head(200), Some(event(7, "90000000")), seven())
-            .expect("an event");
-        assert_eq!(
-            (kept.id, kept.retain_until),
-            (seven(), Some(WallUs::new(90_000_000)))
-        );
-    }
-
-    #[test]
-    fn the_answer_of_a_release_gives_the_event_as_it_is_released() {
-        let released = origin()
-            .check_retain_event(&head(200), Some(event(7, "null")), seven())
-            .expect("an event");
-        assert_eq!(released.retain_until, None);
-    }
-
-    #[test]
-    fn an_answer_with_another_event_is_refused() {
-        let refused = origin().check_retain_event(&head(200), Some(event(8, "null")), seven());
-        assert_eq!(
-            refused.err().map(|refusal| refusal.to_string()).as_deref(),
-            Some("retain response changed the event id")
-        );
-    }
-
-    #[test]
-    fn a_keep_that_the_daemon_refuses_keeps_its_status() {
-        let body = Some(br#"{"error":"not found"}"#.to_vec());
-        let refused = origin().check_retain_event(&head(404), body, seven());
-        assert!(
-            matches!(refused, Err(ClientError::Refused { status: 404, .. })),
-            "{refused:?}"
-        );
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use std::fmt::Write;
+    use std::thread;
 
     use iris_client::api::{EVENT_PAGE, MAX_WINDOW_EVENTS};
     use uniffi::{Lift, Lower};
@@ -623,6 +542,56 @@ mod tests {
         );
     }
 
+    /// Pages whose lock is poisoned: a thread panicked while it held the
+    /// lock.
+    fn poisoned() -> Arc<EventPages> {
+        let pages = pages();
+        let held = Arc::clone(&pages);
+        let holder = thread::spawn(move || {
+            let _guard = held.pages.lock().expect("event pages");
+            panic!("a panic that holds the lock");
+        });
+        assert!(holder.join().is_err());
+        pages
+    }
+
+    /// Whether `call` panics.
+    fn panics(call: impl FnOnce() + Send + 'static) -> bool {
+        thread::spawn(call).join().is_err()
+    }
+
+    #[test]
+    fn pages_whose_lock_is_poisoned_give_no_request() {
+        let pages = poisoned();
+        assert!(panics(move || {
+            let _ = pages.request();
+        }));
+    }
+
+    #[test]
+    fn pages_whose_lock_is_poisoned_take_no_answer() {
+        let pages = poisoned();
+        assert!(panics(move || {
+            let _ = pages.answer(&head(200, URL.to_owned()), Some(b"[]".to_vec()));
+        }));
+    }
+
+    #[test]
+    fn pages_whose_lock_is_poisoned_do_not_say_whether_they_reached_the_limit() {
+        let pages = poisoned();
+        assert!(panics(move || {
+            let _ = pages.reached_limit();
+        }));
+    }
+
+    #[test]
+    fn pages_whose_lock_is_poisoned_give_no_events() {
+        let pages = poisoned();
+        assert!(panics(move || {
+            let _ = pages.events();
+        }));
+    }
+
     #[test]
     fn the_label_of_a_named_kind_is_its_name() {
         assert_eq!(event_label(EventKind::Named("motion".to_owned())), "motion");
@@ -654,5 +623,101 @@ mod tests {
                 .as_deref(),
             Some("invalid event id")
         );
+    }
+
+    /// The tests of keeping an event and of releasing it.
+    mod keeping {
+        use super::*;
+
+        /// The event 7.
+        fn seven() -> EventId {
+            EventId::try_new(7).expect("an id")
+        }
+
+        /// The head of an answer with `status` from the URL of the request.
+        fn head(status: u16) -> AnswerHead {
+            AnswerHead {
+                status,
+                content_type: Some("application/json".to_owned()),
+                final_url: "https://nvr.example:8443/api/events/7/retain".to_owned(),
+            }
+        }
+
+        /// The event `id` as the daemon lists it, kept until `until`.
+        fn event(id: i64, until: &str) -> Vec<u8> {
+            format!(r#"{{"id":{id},"kind":"motion","nvr_time":5000000,"retain_until_us":{until}}}"#)
+                .into_bytes()
+        }
+
+        #[test]
+        fn an_event_is_kept_with_a_post_at_its_path() {
+            let request = origin()
+                .retain_event(seven(), Some(WallUs::new(90_000_000)))
+                .expect("a request");
+            assert_eq!(
+                (request.method(), request.url()),
+                (
+                    "POST".to_owned(),
+                    "https://nvr.example:8443/api/events/7/retain".to_owned()
+                )
+            );
+        }
+
+        #[test]
+        fn the_body_of_a_keep_holds_the_time_as_text() {
+            let request = origin()
+                .retain_event(seven(), Some(WallUs::new(90_000_000)))
+                .expect("a request");
+            assert_eq!(request.body(), Some(br#"{"until":"90000000"}"#.to_vec()));
+        }
+
+        #[test]
+        fn the_body_of_a_release_holds_null() {
+            let request = origin().retain_event(seven(), None).expect("a request");
+            assert_eq!(request.body(), Some(br#"{"until":null}"#.to_vec()));
+        }
+
+        #[test]
+        fn a_request_that_sends_nothing_has_no_body() {
+            assert_eq!(origin().cameras().body(), None);
+        }
+
+        #[test]
+        fn the_answer_of_a_keep_gives_the_event_as_it_is_kept() {
+            let kept = origin()
+                .check_retain_event(&head(200), Some(event(7, "90000000")), seven())
+                .expect("an event");
+            assert_eq!(
+                (kept.id, kept.retain_until),
+                (seven(), Some(WallUs::new(90_000_000)))
+            );
+        }
+
+        #[test]
+        fn the_answer_of_a_release_gives_the_event_as_it_is_released() {
+            let released = origin()
+                .check_retain_event(&head(200), Some(event(7, "null")), seven())
+                .expect("an event");
+            assert_eq!(released.retain_until, None);
+        }
+
+        #[test]
+        fn an_answer_with_another_event_is_refused() {
+            let refused = origin().check_retain_event(&head(200), Some(event(8, "null")), seven());
+            assert_eq!(
+                refused.err().map(|refusal| refusal.to_string()).as_deref(),
+                Some("retain response changed the event id")
+            );
+        }
+
+        #[test]
+        fn a_keep_that_the_daemon_refuses_keeps_its_status() {
+            let body = Some(br#"{"error":"not found"}"#.to_vec());
+            let refused = origin().check_retain_event(&head(404), body, seven());
+            assert!(
+                matches!(refused, Err(ClientError::Refused { status: 404, .. })),
+                "{refused:?}"
+            );
+        }
     }
 }

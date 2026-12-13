@@ -91,8 +91,9 @@ third_party/         vendored dependencies with local patches (retina, oxvif); s
   since `just check` leaves them out), `just apple-ffi` (on a Mac with Xcode: the binding built
   for iOS, the iOS simulator, and macOS, and packaged with its generated Swift under
   `apple/IrisKit/Generated/`), `just apple-check` (on a Mac: that packaging, the format of the
-  Swift, the tests of the Swift package, and the signed builds of the app; run after any
-  change to `apple/` or `crates/iris-ffi`, since `just check` leaves it out), `just
+  Swift, the tests of the Swift package on macOS and in an iOS simulator, and the signed
+  builds of the app; run after any change to `apple/` or `crates/iris-ffi`, since `just
+  check` leaves it out), `just
   apple-signing` (on a Mac: writes the app's signing settings to a file git ignores, when the
   file is absent, and prints none of them), `just apple-device` (on a Mac: builds the signed
   app for the one paired iPhone, installs it there, hands it the daemon that `IRISD_API` and

@@ -21,12 +21,11 @@
 //! a note of counts beside its line, and the step prints each note.
 
 use std::path::Path;
-use std::process::Command;
 use std::{env, fs, io};
 
 use anyhow::Context as _;
 
-use super::ffi;
+use super::{child, ffi, files};
 use crate::daemon;
 
 /// The step's name in its messages.
@@ -34,7 +33,7 @@ const STEP: &str = "apple-live";
 
 /// The checks of the suite, each with the line it leaves in the mark and
 /// what it checks, in the order they are asked for.
-const CHECKS: [(&str, &str); 5] = [
+pub(super) const CHECKS: [(&str, &str); 5] = [
     ("cameras", "the camera list"),
     ("feed", "the live feeds"),
     ("recording", "a recording"),
@@ -75,23 +74,13 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
     let dir = root.join("target/apple-live");
     fs::create_dir_all(&dir).with_context(|| format!("{STEP}: creating {}", dir.display()))?;
     let passed = dir.join("passed");
-    match fs::remove_file(&passed) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            return Err(error).with_context(|| format!("{STEP}: removing an earlier mark"));
-        }
-        _ => {}
-    }
-    let mut test = Command::new("swift");
-    test.current_dir(root)
-        .arg("test")
-        .arg("--package-path")
-        .arg(root.join("apple/IrisKit"))
-        .arg("--scratch-path")
-        .arg(root.join("target/apple-swiftpm"))
-        .args(["--filter", "LiveDaemon"])
+    files::unless_absent(fs::remove_file(&passed))
+        .with_context(|| format!("{STEP}: removing an earlier mark"))?;
+    let mut test = child::swift_test(root);
+    test.args(["--filter", "LiveDaemon"])
         .env("IRIS_LIVE", "1")
         .env("IRIS_LIVE_PASSED", &passed);
-    super::finish_without_warnings(STEP, &mut test, "the check of the daemon")?;
+    child::finish_without_warnings(STEP, &mut test, "the check of the daemon")?;
     let mark = match fs::read_to_string(&passed) {
         Ok(mark) => {
             fs::remove_file(&passed).with_context(|| format!("{STEP}: removing the mark"))?;

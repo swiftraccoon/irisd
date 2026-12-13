@@ -78,10 +78,7 @@ struct DiscoveryView: View {
             }
         case .refused(let refusal):
             VStack(alignment: .leading, spacing: 4) {
-                Text(refusal.message)
-                Text(refusal.advice)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                RefusalWords(refusal: refusal)
             }
         }
     }

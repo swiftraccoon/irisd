@@ -32,9 +32,17 @@ public final class LiveView {
     /// What the view shows.
     public private(set) var phase: Phase = .idle
 
+    /// What the owner of the view does when the daemon answers that the stream has no feed.
+    @ObservationIgnored var onNoFeed: (@MainActor () -> Void)?
+
     private let feed: LiveFeed
     private let taker: any LiveTaking
     private var running: Task<Void, Never>?
+
+    /// The reset that the last stop started, which waits for the resets of the stops before
+    /// it. The run that follows waits for it, so that no reset of a stop lands on what a
+    /// session of that run gave.
+    private var resetting: Task<Void, Never>?
 
     /// The number of the run of the feed. An event of a run that was stopped changes nothing.
     private var run = 0
@@ -45,7 +53,8 @@ public final class LiveView {
         self.taker = taker
     }
 
-    /// Starts the feed. A view that is started stays as it is.
+    /// Starts the feed, once the reset of the stop before it has landed. A view that is
+    /// started stays as it is.
     public func start() {
         guard running == nil else {
             return
@@ -53,14 +62,16 @@ public final class LiveView {
         run += 1
         let mine = run
         phase = .connecting
-        running = Task { [feed, taker, weak self] in
+        running = Task { [feed, taker, resetting, weak self] in
+            await resetting?.value
             await feed.run(into: taker) { [weak self] event in
                 await self?.note(event, of: mine)
             }
         }
     }
 
-    /// Stops the feed, which closes its session, and resets what took its messages.
+    /// Stops the feed, which closes its session, and resets what took its messages. The
+    /// reset runs in a task that the view holds: a start that follows waits for it.
     public func stop() {
         guard let running else {
             return
@@ -69,7 +80,10 @@ public final class LiveView {
         self.running = nil
         run += 1
         phase = .idle
-        Task { [taker] in await taker.reset() }
+        resetting = Task { [taker, resetting] in
+            await resetting?.value
+            await taker.reset()
+        }
     }
 
     /// Takes an event of the run `run` of the feed, and shows what it means.
@@ -92,6 +106,7 @@ public final class LiveView {
             // The feed has ended, so a later start runs it again.
             running = nil
             phase = .noFeed
+            onNoFeed?()
         }
     }
 }

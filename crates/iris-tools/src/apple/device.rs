@@ -22,7 +22,7 @@ use anyhow::Context as _;
 use serde_json::Value;
 
 use super::handoff::{self, Handed};
-use super::{ffi, signing};
+use super::{child, ffi, signing};
 
 /// The step's name in its messages.
 const STEP: &str = "apple-device";
@@ -53,10 +53,10 @@ fn physical_iphones(list: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Whether `text` has the form of a device identifier: one or more ASCII
-/// letters, digits, and hyphens. A comma would add a specifier to the
-/// destination of a build.
-fn is_identifier(text: &str) -> bool {
+/// Whether `text` is one or more ASCII letters, digits, and hyphens: the
+/// form of a device identifier, and of each part of a bundle identifier. A
+/// comma would add a specifier to the destination of a build.
+pub(super) fn is_identifier(text: &str) -> bool {
     !text.is_empty()
         && text
             .bytes()
@@ -104,7 +104,7 @@ fn listed(root: &Path) -> anyhow::Result<Vec<String>> {
     list.current_dir(root)
         .args(["devicectl", "list", "devices", "--quiet", "--json-output"])
         .arg(&file);
-    let ran = super::finish(STEP, &mut list, "listing the devices");
+    let ran = child::finish(STEP, &mut list, "listing the devices");
     let read = fs::read(&file);
     if read.is_ok() {
         fs::remove_file(&file).with_context(|| format!("{STEP}: removing the list of devices"))?;
@@ -132,7 +132,7 @@ fn hand(root: &Path, device: &str, app: &str, handed: &Handed) -> anyhow::Result
         .args(["--domain-identifier", app, "--source"])
         .arg(&file)
         .args(["--destination", DESTINATION]);
-    let copied = super::finish(STEP, &mut copy, "handing the daemon to the app");
+    let copied = child::finish(STEP, &mut copy, "handing the daemon to the app");
     fs::remove_file(&file).with_context(|| format!("{STEP}: removing the handoff"))?;
     copied
 }
@@ -150,14 +150,14 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
         .filter(|named| !named.is_empty())
         .or_else(|| signing::setting(&signing, "IRIS_DEVICE"));
     let device = chosen(named, || listed(root))?;
-    super::finish(
+    child::finish(
         STEP,
-        &mut super::xcodegen(root),
+        &mut child::xcodegen(root),
         "generating the Xcode project",
     )?;
-    super::finish_without_warnings(
+    child::finish_without_warnings(
         STEP,
-        &mut super::xcodebuild(root, &format!("platform=iOS,id={device}")),
+        &mut child::xcodebuild(root, &format!("platform=iOS,id={device}")),
         "building the app for the device",
     )?;
     let mut install = Command::new("xcrun");
@@ -165,7 +165,7 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
         .current_dir(root)
         .args(["devicectl", "device", "install", "app", "--device", &device])
         .arg(root.join(APP));
-    super::finish(STEP, &mut install, "installing the app")?;
+    child::finish(STEP, &mut install, "installing the app")?;
     match &handed {
         Some(handed) => {
             hand(root, &device, app, handed)?;
@@ -178,7 +178,7 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
         .current_dir(root)
         .args(["devicectl", "device", "process", "launch"])
         .args(["--terminate-existing", "--device", &device, app]);
-    super::finish(STEP, &mut launch, "launching the app")?;
+    child::finish(STEP, &mut launch, "launching the app")?;
     println!("{STEP}: the app installed and launched");
     Ok(())
 }

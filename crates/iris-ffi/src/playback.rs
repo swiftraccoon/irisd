@@ -179,6 +179,7 @@ impl ApiOrigin {
         Ok(Arc::new(VodPlaylist(playlist)))
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

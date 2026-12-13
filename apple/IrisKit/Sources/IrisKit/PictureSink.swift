@@ -61,8 +61,8 @@ func pictureResult(of result: AVSampleBufferVideoRenderer.Receiver.EnqueueResult
 /// the host clock, which the running times count on.
 ///
 /// The sink lives on the main actor, where the platform keeps a display layer. An enqueue
-/// took 0.03 ms at the mean (§3.9), so a grid of sixteen tiles spends about half a
-/// millisecond of each frame interval there.
+/// took 0.02 to 0.04 ms at the mean (§3.9), so a grid of sixteen tiles spends a third to two
+/// thirds of a millisecond of each frame interval there.
 @MainActor
 final class LayerSink: PictureSink {
     /// The layer that the picture is drawn in, which a view hosts.

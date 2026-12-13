@@ -2,6 +2,17 @@ import AVFoundation
 import CoreMedia
 import QuartzCore
 
+/// The microseconds of `seconds`, a time that a player gives: nothing for a time that is no
+/// number or lies before zero, and the most a count holds for a time past its range.
+func microseconds(ofSeconds seconds: Double) -> UInt64? {
+    guard seconds.isFinite, seconds >= 0 else {
+        return nil
+    }
+    let microseconds = seconds * 1_000_000
+    // Two to the power of 64 is the first number past the range of the count.
+    return microseconds < 0x1p64 ? UInt64(microseconds) : .max
+}
+
 /// The player of the platform behind the protocol of the model: an `AVPlayer`, whose picture
 /// is drawn in an `AVPlayerLayer` that a view hosts. The player asks the loader for the
 /// playlists of the recording, through the delegate of its asset, and fetches the media
@@ -35,11 +46,7 @@ final class AVRecordedPlayer: RecordedPlayer {
         guard item?.status == .readyToPlay else {
             return nil
         }
-        let seconds = player.currentTime().seconds
-        guard seconds.isFinite, seconds >= 0 else {
-            return nil
-        }
-        return UInt64(seconds * 1_000_000)
+        return microseconds(ofSeconds: player.currentTime().seconds)
     }
 
     var isPlaying: Bool {

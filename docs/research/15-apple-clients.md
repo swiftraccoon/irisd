@@ -5,10 +5,10 @@ display, and the Rust library crate `iris-client`, which the Linux viewer uses. 
 binding `iris-ffi`, the Swift package over it, and an app. The app connects to a daemon and shows
 its cameras live, in a grid and one at a time, with the sound of the one. It plays the recordings
 of a camera under a timeline. This document is the research that `AGENTS.md` rule 11 asks for.
-§4 lists each decision with the check that settles it. §9 lists what the checks found in the daemon
-and in other documents. §10 lists what stays **unverified**, which includes much of what the app
-does on an iOS device. §11 records what is built, in Rust and in Swift, and what that code was
-checked against.
+§3 holds the dated records of what was measured. §4 lists each decision with the check that
+settles it. §9 lists what the checks found beyond this design: in the daemon, in other
+documents, and in the tests. §10 lists what stays **unverified**. §11 records what is built, in
+Rust and in Swift, and what that code was checked against.
 
 ## 1. What the standards and the platform require
 
@@ -123,13 +123,13 @@ reader checks a quotation against the SDKs of that Xcode build.
   as an XCFramework inside a Swift package (Mozilla application-services, Sources). That
   Element X ships Rust the same way is **unverified**: no source is recorded for it.
 
-## 3. What a real decoder and a real build showed (2026-11-15)
+## 3. What a real decoder and a real build showed
 
 The test machine is a Mac with Apple silicon, on macOS 27 with Xcode 27, Swift 6.4, and Rust 1.99.1.
 For §3.1 to §3.5 the test daemon was a build of this repository's `irisd` whose commit was not
 recorded. It recorded H.265 Main at 3840×2160 and 1920×1080 at 30 frames a second, and AAC-LC at
 64 kHz in one channel. The probes reached it over plain HTTP on the daemon's network. Every result
-here is from macOS 27; none is from iOS, and none from an earlier macOS.
+of §3.1 to §3.4 is from macOS 27; none is from iOS, and none from an earlier macOS.
 
 The probes of §3.1 to §3.5 were throwaway programs written for these runs. They were not kept, so no
 reader can run them again. Those of §3.1 to §3.4 were Swift command-line programs compiled with
@@ -137,13 +137,13 @@ reader can run them again. Those of §3.1 to §3.4 were Swift command-line progr
 started. The probe of §3.5 was a Rust crate, a Swift package, and an XcodeGen description, built by
 one shell script. Its call costs were taken by a release build of a benchmark program on macOS and
 of a harness spawned inside the simulator. Each paragraph says what its probe did and measured. The
-probes ran on the date in this section's heading, in two sittings some hours apart, on different
+probes of §3.1 to §3.5 ran on 2026-11-15, in two sittings some hours apart, on different
 streams of the same kinds. A figure given as a range spans every run of both sittings unless it says
 otherwise. The figures are dated observations of the test machine, not measurements a reader can
 repeat. A decision of §4 that rests on one names a second support or carries the word
-**unverified**. §3.6 is a separate sitting, with the date in its heading and its conditions in its
-text. Its scratch program is not in the tree, and its text names the ffmpeg commands that the
-program ran.
+**unverified**. §3.6 and each section after it is a separate sitting, with the date in its heading
+and its conditions in its text. The scratch program of §3.6 is not in the tree, and its text names
+the ffmpeg commands that the program ran.
 
 ### 3.1 The live feed into the hardware decoder
 
@@ -256,7 +256,7 @@ directory, it finished in 129 s and 145 s.
 | Product | Built | Ran |
 |---|---|---|
 | macOS app, arm64 and x86-64 | yes | On arm64: Rust tests, Swift package tests, and app tests pass |
-| iOS simulator app, arm64 and x86-64 | yes | On arm64, iOS 26: the same checks pass as a program spawned inside the simulator; `xcodebuild test` never started its test process on this Xcode |
+| iOS simulator app, arm64 and x86-64 | yes | On arm64, iOS 26: the same checks pass as a program spawned inside the simulator; `xcodebuild test` never started its test process on this Xcode. On Xcode 27.2 it starts (§3.27) |
 | iOS device app, arm64, unsigned | yes, links | not run |
 
 - `iris-core`, `iris-h265`, `iris-mp4`, and `iris-tls` compile with no change to their source for
@@ -407,7 +407,8 @@ other finding is a dated observation of 2026-11-16, **unverified** beyond it.
   Swift Testing test that `swift test` ran got the same -34018 for the same query.
 - **Tests in a simulator.** `xcodebuild test` on an iOS 27.0 simulator did not start its test
   process within five minutes. It stopped at "DTServiceHubClient failed to bless service hub", as
-  it did for iOS 26 in §3.5. No decision of §4 needs it shown again.
+  it did for iOS 26 in §3.5. No decision of §4 needs it shown again. On Xcode 27.2 it starts
+  (§3.27).
 
 ### 3.8 A WebSocket task at the limits of a live session (2026-11-29)
 
@@ -460,7 +461,7 @@ wrapped it with `init(unsafeBuffer:)`. The receiver came from a render synchroni
 |---|---|
 | Does a renderer made by itself take samples? | No. The first enqueue raised an exception: "An AVSampleBufferDisplayLayer or video target must be added to the AVSampleBufferVideoRenderer prior to enqueueing sample buffers." Every run below used the `sampleBufferRenderer` of an `AVSampleBufferDisplayLayer` |
 | Does the receiver take the samples of a feed? | Yes. In eight sessions of 12 s, each of 360 to 412 samples gave `.enqueued`. The performance metrics of the renderer counted each, with none dropped and none corrupted |
-| Is a picture displayed? | With the layer in a window, `displayedPixelBuffer()` gave a buffer of the size of the stream, 1920×1080 or 3840×2160, after some seconds. With the layer in no window it gave none. A person who looked at four tiles in the window saw live pictures that moved |
+| Is a picture displayed? | With the layer in a window, `displayedPixelBuffer()` gave a buffer of the size of the stream, 1920×1080 or 3840×2160, after some seconds. With the layer in no window it gave none. Four tiles in the window were looked at, and showed live pictures that moved |
 | Frames enqueued for immediate display (`enqueueImmediately`, with `kCMSampleAttachmentKey_DisplayImmediately`, and no rate set) | 4 tiles and then 16 tiles of 1920×1080 in a window, 25 s each: 30 frames a second for each tile, and none dropped |
 | Frames timed by the synchronizer (rate 1 from the time of the first frame, `enqueue(_:)`, no hold) | One tile of 3840×2160: 37 of 765 frames dropped. Six tiles of 1920×1080: 180 of 4649 dropped. A frame that arrives after its time is dropped, and 4 to 5 % did |
 | How long does `enqueue(_:)` wait? | 0.02 to 0.04 ms at the mean: the renderer was never seen to make a feed wait |
@@ -479,7 +480,7 @@ of the app and frames enqueued for immediate display unless said otherwise. It w
 | How many streams at once? | 6, then 9, then 16 tiles of 1920×1080, 25 s each: 30 frames a second for each tile, and none dropped. `displayedPixelBuffer()` gave a buffer of 1920×1080 |
 | The main stream | One tile of 3840×2160: 30 frames a second and none dropped, enqueued for immediate display and also timed by the synchronizer. The timed runs on the Mac dropped 4 to 5 %; this one dropped none in 25 s |
 | What does the background do? | `devicectl` put another app in front for 35 s and then this one again. The scene went inactive, to the background, and back to active. Every session had ended, failed with "Software caused connection abort". The feeds connected again by the policy, each fresh session flushed its receiver, and four tiles returned to 30 frames a second with none dropped. No enqueue gave `cancelledDueToFlushRequiredToResume` |
-| Is a picture seen? | A person who looked at six tiles on the iPhone saw live pictures that moved |
+| Is a picture seen? | Six tiles on the iPhone were looked at, and showed live pictures that moved |
 
 Nothing was heard on either device: the audio renderer ran muted, on the Mac alone.
 
@@ -652,9 +653,9 @@ not in the tree, and ran on the test Mac against the test daemon. The probe open
 hour of a test camera, sought to an event that was not kept, and asked the model to keep it.
 The answer came in 6 ms. The event was kept for 30.000 days from the present, and the list of
 the window held one kept event. The model then released it, in 6 ms, and the window fetched
-again held no kept event, as before the run. A window of a day held no event the player
-could reach: the list was the oldest 2000 events of a window on that date (§3.20, §4), which
-lay where nothing was recorded.
+again held no kept event, as before the run. In a window of a day the player could reach no
+event. On that date a viewer held the oldest 2000 events of a window (§3.20, §4), and in that
+window they lay where nothing was recorded.
 
 On 2026-11-30 the same probe ran in the app on an iPhone. The keep was answered in 27 ms and
 the release in 7 ms, the event was kept for 30.000 days between them, and the hour fetched
@@ -694,7 +695,7 @@ played. After the recordings were left, Picture in Picture was no longer possibl
 | What makes it possible? | The background mode `audio` in the property list of the app, with an audio session of the category `playback` that is active. It was possible at once, with and without the option that mixes with the sound of other apps |
 | Does a start that code asks for float the picture while the app is in front? | No. Ten seconds after the start was asked, with no touch of a person, the picture did not float |
 | What happens when the app leaves the screen? | The picture floated within a second and a half, at 270×152, and stayed active for the half minute in the background |
-| Does the picture go on there? | Not as the grid stands: it had closed the feed, as it does in the background (§6). Once the grid was told to run the focused view again, in the background, the view was live within five seconds and stayed live |
+| Does the picture go on there? | Not as the grid stands: it had closed the feed, as it does in the background (§4). Once the grid was told to run the focused view again, in the background, the view was live within five seconds and stayed live |
 | And when the app is in front again? | The picture was still active and the view live. It stopped half a second after it was asked |
 
 **Through what the tree builds, on an iPhone.** The app was then built with the audio
@@ -706,12 +707,12 @@ then left the screen for half a minute: the picture stayed active and the view s
 throughout. In front again, a toggle brought the picture back, and the view was still live.
 
 **By a touch, on an iPhone (2026-11-30).** A user-interface test that is not in the tree
-touched the buttons of the app on the test iPhone, against the test daemon, at a camera that
-has no sound. A touch on the button of the focused view floated the picture, and the button
-then offered to bring it back. At the home screen the picture floated with the controls of
-the system and its mark of a live picture, and it still floated five seconds later. In front
-again, the app said that the picture floats. The floating window lay over the bar of the
-app there, where the system first puts it.
+touched the buttons of the app on the test iPhone, against the test daemon, at a test camera
+with no sound playing. A touch on the button of the focused view floated the picture, and
+the button then offered to bring it back. At the home screen the picture floated with the
+controls of the system and its mark of a live picture, and it still floated five seconds
+later. In front again, the app said that the picture floats. The floating window lay over
+the bar of the app there, where the system first puts it.
 
 A touch on the button of playback floated the picture of a recording that played. Two
 pictures of the home screen were taken six seconds apart. The clock that the camera draws
@@ -724,7 +725,7 @@ background.
 with a wait of two seconds: `GET /api/onvif/devices?wait_ms=2000` with the bearer. The daemon
 answered after 2.02 s with 200, `Content-Type: application/json`, and a list of devices in
 1415 bytes. A device holds the keys `endpoint`, `hardware`, `host`, `https`, `location`,
-`name`, and `port`. No camera of its camera list was one the API had added.
+`name`, and `port`.
 
 **Through what the tree builds.** The app was built by `just apple-mac` with a probe that is
 not in the tree, and ran on the test Mac against the test daemon. The probe asked the model of
@@ -776,7 +777,7 @@ nothing printed them.
 
 The search found the test camera among its devices 3.02 s after it was asked. A lookup of
 that device took 0.31 s, and a lookup of the host of its typed stream URL 0.12 s. Each
-answered three profiles and filled both stream URLs. Each URL was an `rtsp` URL at the host
+answered more than one profile and filled both stream URLs. Each URL was an `rtsp` URL at the host
 that was asked, with a query and no user, and the form took the first as it was.
 
 An add under the id of a configured camera was refused in 13 ms with the status 409, and
@@ -791,9 +792,9 @@ daemon then answered 404 for the camera. The run added one RTSP session on the t
 for about a second. The streams of that camera that the daemon records made no reconnect
 across it.
 
-**A lookup over HTTPS.** A second run of the probe picked a found device that advertises
-HTTPS at port 443. The camera is one that answers ONVIF over HTTP alone, the case that
-`crates/iris-gui/README.md` describes. The lookup as advertised was refused in 0.13 s with
+**A lookup over HTTPS.** A second run of the probe picked a found device of the kind that
+`crates/iris-gui/README.md` describes. Such a device advertises HTTPS, here at port 443, and
+answers ONVIF over HTTP alone. The lookup as advertised was refused in 0.13 s with
 the status 502 and the message of the daemon. Without the check of the certificate it was
 refused the same way in 0.16 s. With HTTPS off, the port of the form moved to 80 by the rule
 of `iris-client`, and the lookup filled both stream URLs in 0.17 s. The form kept its
@@ -839,7 +840,7 @@ three times: empty, with a picked device, and refused.
 **On an iPhone itself, by touch.** The simulator ran no user-interface test: the tools did
 not reach its test service, and the runner never started. On the test iPhone the test of
 §3.14 went through the app by touch and kept a picture of each screen. The pictures held an
-installation and the screens of a person, and were deleted once they were read.
+installation and were deleted once they were read.
 
 - The list of events opened as a sheet, with the kind and the time of each event and a
   button that closes it.
@@ -907,7 +908,7 @@ The two clock readings move a figure by 26 ms down to 7 ms up.
 **What it does not show.** The time from the lens to the clock that the camera draws is not
 in these figures, so the 150 to 300 ms of the roadmap, from glass to glass, stays
 **unverified**. The app draws the clock of the phone a refresh or two before the glass shows
-it, which makes each figure that much too small. One camera was measured on one evening.
+it, which makes each figure that much too small. One test camera was measured, in one sitting.
 
 **Why the seconds alternate.** A recording of fourteen seconds of each stream was exported
 and read frame by frame, then deleted. Each stream has a keyframe every 60 frames, which is
@@ -960,7 +961,7 @@ So a hold of a quarter second leaves about one frame in sixteen of a main stream
 first three or four behind every keyframe. A hold of half a second left 4 frames of 3,601
 late. A sub stream was late by more than a quarter second once in a minute.
 
-The phone was locked and was not measured. §3.18 has its late seconds 200 to 270 ms after
+No iPhone was measured this way. §3.18 has its late seconds 200 to 270 ms after
 its early ones, three frames behind a keyframe, where the Mac shows 241 to 257 ms.
 
 ### 3.20 The cursor of the event list (2026-12-07)
@@ -983,10 +984,10 @@ and the script was not kept in the tree. An event of the list carries a number `
 | What does a cursor at the end of the window answer? | 200 with the body `[]` |
 | Does the largest page list the day? | `limit=10000` returned 10,000 events, so no single request lists the day |
 
-The day read in pages of 2000 by the cursor gave 15 pages that held events, fourteen of 2000
-and one of 1186, 29,186 events in all, and a sixteenth page that was empty. Each page that
-held events was answered in 39 to 135 ms and was 244 to 475 kB; the empty page came in 9 ms.
-The sixteen answers took 0.9 s together, and the fifteen bodies were 5.75 MB together.
+The day held more than 10,000 events. Read in pages of 2000 by the cursor, it gave full pages,
+one short page, and a last page that was empty. Each page that held events was answered in 39
+to 135 ms and was 244 to 475 kB; the empty page came in 9 ms. All the answers of the day took
+0.9 s together.
 
 Across all the pages every event was after the one before it by (`nvr_time`, `id`), so no
 event appeared twice and none out of order. No two events of that day shared one `nvr_time`,
@@ -996,9 +997,8 @@ doc comment of `events_after` (`crates/iris-catalog/src/handle.rs`). The route i
 `GET /api/events?camera&from&to&limit&after_us&after_id`, and cursor values appear together
 and are exclusive (`docs/design/phase2-interfaces.md`).
 
-When the probe ran, each viewer asked for the events of a window once, with a limit of 2000,
-and so held the oldest 2000 events of a window. Of that day they were about the oldest
-fifteenth of its events. §4 has the decision that followed.
+On that date each viewer asked for the events of a window once, with a limit of 2000, and so
+held the oldest 2000 events of a window: a part of that day. §4 has the decision that followed.
 
 The catalog states that "a short page does not mean the range is exhausted: continue until a
 page comes back empty" (`crates/iris-catalog/src/handle.rs`). The run agrees with that on the
@@ -1100,9 +1100,9 @@ HEVC 1920x1080, a main stream of HEVC 3840x2160, and AAC sound.
 | Sound | 7502 messages, largest gap 261 ms | 7499 messages, largest gap 280 ms |
 
 The Mac read the daemon over plain HTTP at a private address (`--allow-insecure-http`), and the
-daemon's machine read it over the loopback. Each feed kept one session. The limit of 10 seconds is
-about twenty times the largest gap seen. The Apple viewer's transport was not measured this way;
-the gap is a property of the daemon and the path.
+daemon's machine read it over the loopback. Each feed kept one session. The limit of 10 seconds
+(§4) is about twenty times the largest gap seen. The Apple viewer's transport was not measured
+this way; the gap is a property of the daemon and the path.
 
 The limit counts whole messages: each transport hands a message over once all of it has arrived.
 A message that takes longer than the limit to cross the path therefore ends its session though its
@@ -1299,37 +1299,581 @@ A coded export was kept as a file and reported as written.
 
 §4 has the decisions that followed.
 
+### 3.24 The order, the groups, and the sounds, by touch on a simulator (2026-12-11 to 2026-12-13)
+
+A user-interface test that is not in the tree drove the app on an iOS 27.2 simulator of an
+iPhone 402 points wide, against the test daemon. It touched the keys of the keyboard as a
+finger does, kept a picture of each step, and read the frame of each control. It ran ten
+times, three on 2026-12-11, six on 2026-12-12, and one on 2026-12-13, each on the tree as
+the runs before it had left it. The first two went over the order, the groups, the sounds,
+and a refresh. The third opened the recordings of a camera, and the fourth went over the
+playback screen. The fifth and the sixth read the clock under large text. The seventh
+touched the export row, and the eighth and the ninth dragged from the bar of the timeline.
+The tenth went over the changes of §3.28. The pictures held an installation and were
+deleted once they were read. No one hears a simulator, so the runs say what the buttons of
+the sounds showed and nothing of a sound.
+
+What held:
+
+- **The order.** A list that is edited for as long as it is shown needs no Edit button. Each
+  row that moves showed its handle, and no row showed a circle that deletes. A dragged row
+  moved, and the grid followed. A text field, a switch, and a borderless button of a row each
+  took its touch in such a list. The rows of the order of a group move under the identities
+  of §3.25. The order and the groups were there after the app was ended and launched again.
+- **A group.** It opened in the order of the group, which was not that of the grid. A group
+  of two showed each view across the screen, and a group of more than four showed tiles of
+  the size of the grid. A group that passed from more than four views to four showed four
+  wide views, and small ones again once it held more. The focus opened from a group led back
+  to the group.
+- **The sheet.** It opened at the editor of the open group:
+  `navigationDestination(isPresented:)` pushed its view at once when its binding started
+  true. An order dragged there stood behind the sheet once it closed, with the group never
+  left. The bars held their buttons upright and on its side, with a group name of thirty
+  letters cut in the title.
+- **The sounds.** The button of the sound of a tile takes a separate tap. A tap on it turned
+  the sound on and did not focus the camera, and a tap on the tile beside it focused. The
+  button for all turned every sound on, and off. A sound turned on in a view of a group was
+  on at the tile of its camera once the group was left. The run read the sentences of a
+  sound that is off and of one that plays.
+- **A refresh**, in the app with the rule of §4. A recording of the screen held the grid in
+  every frame from the touch to a second after it, and no tile lost its picture for a frame.
+  A sound that was on read as playing at each of 27 reads through the refresh, and its
+  button never showed it off. A sound turned on in a view of a group was on at its tile and
+  in the group after a refresh.
+- **A recording**, in the app with the rule of §4 for a recording that the scene paused. The
+  recordings played without a touch. The screen appeared 0.7 seconds after the touch on
+  "Recordings", and a frame of the recording 1.3 seconds after it. The clock of the playhead
+  advanced one second each second. A recording that played as the app left played again as
+  it came back. After eight seconds in the background the clock stood where it had been. The
+  button offered a pause 0.3 seconds after the return, and the clock advanced 0.6 seconds
+  after it. A second leave and return did the same. A recording that a touch had paused
+  stayed paused through eight seconds in the background, at its place, and played at a
+  touch. Under the app switcher the recording played on, since the app kept the foreground
+  there. The live tiles ran again 0.65 seconds after a return from the background.
+- **The playback screen**, in the app with the touch areas and the two columns of §4. The
+  button never offered to play as a window opened, in about 700 reads over five openings.
+  Each button took a touch over 44 points each way. A touch 18 points from the middle of an
+  area acted, six times of six. The cells of the thumbnails are 32 to 33 points wide and 40
+  high, and stay under that. Upright, the rows ended at the lower safe area, the picture
+  kept 402 by 226 points, and nothing scrolled. On its side the picture was 390 by 219
+  points. The column stood at the trailing side, 360 points wide, inside the safe area. A
+  recording played on through a turn, each way: the clock advanced each second, and no
+  caption showed. A list of events that was open stayed open through a turn. A touch and a
+  drag on the timeline sought, and so did a touch on a thumbnail. A touch on the middle of
+  the timeline moved the playhead to the middle of the window. The menu picked a length.
+  Each thumbnail had its name, the time at the middle of its twelfth. The value of the
+  timeline was the clock at every read.
+- **The export row**, on a recording that was paused, at the default size of text. Two marks
+  made a range: a mark in, a touch on the timeline a little later, and a mark out. The row
+  named the length of the range, the timeline drew it, and the export button was enabled
+  only then. An export of about a minute of a main stream ran in four seconds. The row
+  showed the bytes written as they grew, and a button that stops it, 44 points high. A stop
+  within a second left the row as before, with its marks, and offered no file. A whole
+  export offered the share control of the system and a button that discards it, each at
+  least 44 points each way. The share sheet named the file by the identifier of the camera,
+  the stream, and the time the range starts, as a video with its size. It was closed, and
+  nothing was sent or saved. A discard kept the marks. Clearing the marks removed the range
+  and disabled the export button. On its side the row of a whole export fitted the column,
+  with both controls at that size. The words of the marks wrapped to two lines there, whole.
+- **The bar of the timeline**, with the tap and the drag of §11. A tap seeked to the place
+  under it, within a tenth of a percent of the window. A drag along the bar seeked where it
+  ended, and the column stayed put. A slanted drag seeked when it moved farther along than
+  down, and not when it moved farther down. A touch that moved a few points was a tap, and
+  seeked. No gesture seeked twice.
+
+What the runs found, and what the tree does about each:
+
+- **The keyboard came back over the groups.** A touch on the button that adds a group
+  pushed the editor while the field kept the focus. On the way back the keyboard rose and
+  covered the groups, and the list made no room. The field gives up the focus as the group
+  is added.
+- **The reason of a refused name was behind the keyboard**, as the footer of its section.
+  As a row over the field it showed, and pushed the field under the keyboard. The list
+  scrolls the row of the field back, and at each read the reason, the field, and the button
+  stood over the keyboard.
+- **A borderless button answered on its words alone**, in a row that looked whole. The
+  label of such a button fills its row.
+- **A frame of 44 points on a button made its row 74 points high**, against the 52 of a
+  row without one. The square reaches into the margins of the row instead. The rows are
+  then 52 points high, and a touch 15 points from the middle of the button still lands.
+- **A bar drew the picture of a label alone.** `labelStyle(.titleAndIcon)` on a button of
+  a bar changed nothing. A row of the picture and the word, as the label, is drawn whole.
+- **A bar passed on no accessibility value of a button**, though a button over a tile
+  gave its value. The label of the button of the bar says how the sound stands.
+- **The keyboard corrected a name as the button was touched**, so a group got a name that
+  no one typed. The fields of a name take no correction. The keyboard still offers its
+  suggestions, and none applies without a touch.
+- **A name typed in the editor and not given was dropped.** It is given as the editor is
+  left (§11).
+- **"Refresh" closed the grid for a camera list that had not changed.** The whole screen
+  gave way to a spinner and the word "Connecting" for under a second, and every picture
+  started over. The connection left the list while it asked, so it closed its grid, and
+  every live session ended. The grid of the answer opened each session again. A refresh
+  keeps the list while its request runs, and an answer with the same cameras leaves the
+  grid as it is (§4).
+- **Small buttons on the playback screen.** The frames of the buttons with a glyph alone
+  were 12 to 17 points across. Each takes a touch over 44 points each way (§4).
+- **A smaller picture on a phone held on its side.** The thumbnails, the timeline, and the
+  rows of controls took the lower 60% of the height, and the picture about 190 by 107
+  points. The picture stands beside a column of the controls there (§4).
+- **A button that offered to play as a window opened**, for a moment, though the player
+  had been played. A window that opens is read at once (§11).
+- **Touch targets without names.** The cells of the thumbnails had none, and the timeline
+  had no value. Each has one (§11).
+- **The clock was cut under large text.** At the largest size of the system it lost its
+  minutes, upright and on its side. The clock draws the day and the time smaller where the
+  row lacks the room, and the time alone where that lacks it too (§11). The fifth run read
+  the clock at four sizes of text, upright and on its side. It was whole in seven of the
+  eight. At the largest size for accessibility, on its side, the time alone lost its last
+  letters at half its size. The time shrinks further than that, and the sixth run read it
+  whole there, within a point of its room.
+- **A drag up or down from the bar did not scroll the column.** The bar took a drag from
+  its first point, and seeked where the drag ended unless it moved up or down. Such a drag
+  did not seek, and did not scroll the column that scrolls on its side under the largest
+  text. The same drag beside the bar scrolled it. A tap of the system and a drag taken at
+  10 points left the column still. A drag taken at 20 points let it scroll: the bar moved
+  with the drag, and the clock stayed. The bar takes a tap, and a drag once it has moved
+  20 points (§11).
+- **The row of the event was 250 points high under the largest text**, upright, with an
+  event at the playhead. Its words and its buttons broke inside a word, and the picture
+  was 72 points high. The row stands its parts one under the other where it lacks the room
+  (§11). The ninth run read it 187 points high, each part whole on one line, and the
+  picture 127 points high. At the default size the row was one line, 44 points high.
+
+What the runs found and the tree leaves:
+
+- **An event named as the daemon names its kind.** That is the label of `iris-client`,
+  which the Linux viewer shows too.
+- **At the largest size for accessibility the row of the window grows as a window opens.**
+  The words of the menu wrap once the clock has a time, and the rows under it move down.
+- **On its side at that size the column scrolls, and its rows show over the bar** above
+  the picture.
+- **A touch on a thumbnail seeked to a second before the time of its name** in two runs,
+  and to that time in an earlier one. A seek may land within half a second of its place
+  (§3.10), and the clock shows the second that the player is in.
+
+The tenth run, over the changes of §3.28:
+
+- **A sheet over the grid.** The pictures of the tiles stood still while the sheet that
+  arranges the cameras was open. Two tiles showed "Connecting" over their last picture as
+  the sheet left. Each tile played again within half a second of the touch that closed the
+  sheet, and the frames of the tiles were those from before it.
+- **A refresh with the same list.** No tile showed "Connecting" in 90 reads over 7 seconds,
+  and the pictures changed through it.
+- **The two canvases of the bar.** A picture showed the spans, the marks of the events, the
+  ticks, and the playhead over them all, and with marks set the range and both marks. The
+  value of the timeline went on 4 seconds in 4.03 seconds of a recording that played, and
+  the clock read the same.
+- **The marks.** With no mark, "Clear marks" and "Export" were disabled. With one mark
+  "Clear marks" alone was enabled, and with both marks both were.
+- **The event at the playhead.** A touch on an event of the list showed its name and "Keep"
+  in the row. A seek to a place with no event within reach showed neither.
+- **The words of an export.** An export of a minute of a main stream, 61 MiB, showed each
+  count of mebibytes once and in order, and that it was ready 4.96 seconds after the touch.
+
+Not seen:
+
+- **Of the sounds:** a sound that waits, since each read after a tap said that the sound
+  played.
+- **Of a refresh:** the mark of a refresh under way, since the request was over before the
+  menu had closed. The button of the menu disabled, and a refresh whose list differs. A
+  refresh with a group open or a camera focused, which no touch reaches.
+- **A held window.** The window arrived 0.3 seconds after the touch, and the app reached
+  the background 1.1 seconds after it left. In eight rounds the recording was paused as
+  the app reached the background, and played again on the return.
+- **Of a recording:** the state of the app while in the background. A step along the
+  timeline, since the test of the interface adjusts sliders alone and reads no trait. A
+  thumbnail without a time, since each window read had twelve. A step of the window and a
+  kept event, which the record of no run names. The row of a refused export, since no export
+  was refused.
+- **Not looked at:** a Mac, VoiceOver, any sound, and a device.
+
+### 3.25 The same views on a Mac, drawn from inside the app (2026-12-11)
+
+A build that is not in the tree set the state of each view from inside the Mac app, against
+the test daemon, and drew the windows of the app. It made no click and pressed no key, and
+it did not move the pointer. So the run says what each view draws, and nothing of a click, a
+hover, or a drag. The app ran behind the other apps, so no window was drawn as the key
+window. The window was 900 by 450 points, in the dark appearance. The pictures held an
+installation and were deleted once they were read.
+
+What held:
+
+- **The grid drew the buttons of its groups** in a row over the tiles, with a name of
+  thirty letters whole. Each tile of a camera with sound drew the button of its sound in a
+  corner.
+- **A sheet of a Mac draws the back control of the system** in a view that it pushes. The
+  editor of a group had a button back to the lists beside it, which the tree drops.
+- **The sheet opened from an open group at the editor of that group.**
+- **A group of two drew two views across the window**, and a group of more than four drew
+  tiles in three columns. The way back of a focus opened from a group drew the name of the group,
+  and cut a long name with an ellipsis.
+- **The removal of a group is confirmed by an alert** over the sheet. Its button that
+  cancels answers Escape, and its button that deletes is red and answers no key.
+
+What the run found, and what the tree does about each:
+
+- **The rows of the order of a group were drawn as ticked checkboxes.** The rows of the
+  order and the switches under them took the ids of the same cameras, in one list, and the
+  list drew both as switches. A row of the order has an identity that no switch has.
+- **A pushed editor had an empty band of 47 points under its first header.** A list that
+  the sheet pushed got the band when it was no taller than its room, and a taller list did
+  not. The delay of the push, the title, the bar, the style of the list, and the scroll
+  reader changed nothing. One point of padding over the list removes the band, at each
+  height of the run. Why the system adds it is **unverified**.
+- **The sheet was 585 points high** and hung 187 points below the window. A sheet of a Mac
+  takes its least height and the height of its bar. A least height of 360 points cut the
+  lists of the sheet. At 420 points the lists of the run stood whole, each editor scrolled
+  to its end, and the sheet hung 87 points below the window.
+- **A bar drew the picture of a button alone, and no button had a tooltip.** Each button
+  of a bar that draws no word has one.
+- **Nothing marked a row as one that moves.** The footer of each order says on a Mac that
+  a row is dragged.
+- **The tooltip of the sound of a focus read "Sound On. Off".** How a sound stands is said
+  in a whole sentence.
+- **The form that signs in drew its example origin in the blue of a link**, as the label of
+  the row. The field has a label, and the example is its prompt, drawn grey.
+
+Two things are left as they are. The words of the buttons that add and rename a group are
+drawn grey in a window that is not the key window. The button of a sound covers a corner of
+its picture, and whatever a camera draws there.
+
+Not seen: a click, a hover, a drag, the key window, VoiceOver, and any sound.
+
+### 3.26 A Mac window that is not seen (2026-12-11)
+
+A build that is not in the tree changed the state of its window from inside the Mac app,
+against the test daemon, and logged what it read. It ran fifteen launches on the test Mac.
+It made no click and pressed no key. It put the window in four states: minimised, hidden
+with its app, wholly covered by a window of another app, and on another Space. In each it
+read the session of each tile, the samples that each tile took, and what the signals of the
+system said.
+
+What held:
+
+- **The app has one window.** The application listed one window through every launch. The
+  scene is a single window (`Window` in `apple/Iris/IrisApp.swift`), and no menu held an
+  item that opens a window or a tab.
+- **A close of the window ended the app**, 12 to 13 ms later. Ordering the window out ended
+  it as well.
+- **Every tile was live 0.2 to 0.9 seconds after the grid appeared**, at each launch. That is
+  the one measure of the way back from views that are stopped.
+
+What the run found:
+
+- **The live views played on while the window was not seen.** In each of the four states
+  every tile kept its session and took about 30 samples a second. The processor cost was
+  that of a window that is seen.
+- **About 31 seconds after a launch with the window not seen, arrival fell** to between a
+  third and two thirds: 10 to 19 samples a second for each tile. In two runs of 52 seconds,
+  single tiles took no sample for 10 to 11 seconds, failed, and connected again. Two runs
+  held an activity of the system, `userInitiatedAllowingIdleSystemSleep` of `ProcessInfo`,
+  and kept 30 samples a second to their end. So the system slows an app whose window is not
+  seen. That looks like App Nap. The run read no nap state, so the name is an inference.
+  The daemon served sessions that nobody saw, and that then failed.
+- **Occlusion was the one signal that changed in all four states.**
+
+  | Signal | Covered by another app | Other Space | Minimised | Hidden |
+  |---|---|---|---|---|
+  | The `scenePhase` of the root view, of SwiftUI | `active` | `active` | `inactive` | `background` |
+  | Whether the `occlusionState` holds `visible`, of the window and of the application | false | false | false | false |
+
+  The application and the window each posted a notification at every change of the run, the
+  application first (`NSApplication.didChangeOcclusionStateNotification`). It arrived 3 ms
+  after the window was minimised and 12 ms after the app was hidden. On a restore it arrived
+  under 1 ms after the scene phase. Apple documents the state as visible while any part of
+  a window is on screen.
+
+What the tree does about it: a Mac tells the grid the scene from whether the app is seen, and
+the app holds no activity of the system for its live views (§4). An app that is not seen is
+in the background, under the rules that an iPhone has there (§11).
+
+Not measured:
+
+- A window that is partly covered, and a window covered by a window of the app.
+- Display sleep, the lock of the screen, full screen, and a second display.
+- An app that is active, or whose window is the key window.
+- How long after a seen window is covered the arrival falls. Each fall of the run followed
+  a launch with the window not seen.
+- Whether the system slows a floating picture that plays while the app is otherwise not
+  seen.
+
+The app with the rule, measured the same way in six launches on the same date:
+
+- **An app that launched not seen ran nothing.** It opened no session and took no sample in
+  40 seconds, past the moment at which arrival had fallen.
+- **An app that stopped being seen stopped at once.** Each tile was idle as the scene was
+  told. Each session was closed 26 ms after the window was minimised, and 35 ms after the
+  app was hidden. The views ran through the 0.55 seconds in which a window is minimised,
+  since the occlusion changes as that ends.
+- **An app that was seen again ran again.** Every tile was live 0.15 to 0.3 seconds after
+  the notification, on one fresh session each, and no session failed.
+- **At a first appearance the view read the app as not seen**, in two launches of two,
+  though the window was on screen. The notification arrived 37 and 76 ms later. Every tile
+  was live 0.15 and 0.23 seconds after the grid appeared.
+- **The scene was told once for each change**, and once at each launch.
+- **An app that was unhidden behind the window of another app stayed stopped**, since it
+  was still not seen.
+
+That run did not measure a change of Space or an occlusion that lasts under a second. It
+opened no recording and floated no picture, and a click restored no window.
+
+A third measurement, made the same way in 21 launches, opened the recordings of a camera
+and asked for the list again, with the player of the recording muted:
+
+- **A recording played by itself**, 0.4 to 0.7 seconds after the recordings opened, and
+  advanced one second each second.
+- **A recording that played as the window was minimised was paused** 3 to 5 ms after the
+  window was minimised, and stood still for ten seconds. It played again 4 to 6 ms after
+  the window was restored, from where it stood. Hidden with its app, it was paused 25 to
+  28 ms after the call, and played again 16 to 19 ms after the window was in front.
+- **A recording that a person had paused stayed paused** through a minimise and a restore.
+- **A recording that a person played and paused while the window was minimised stayed
+  paused** after the restore. A player of a minimised window does play: its place advanced.
+- **Recordings that were left while the window was minimised left no player.** The live
+  views ran again as the window was restored.
+- **A list asked for again changed nothing**, when it held the same cameras: on the grid,
+  with a group open, with a camera focused, behind another app, and while a recording
+  played. No session ended or opened, and each object of the grid stayed the one it was.
+  The mark of a refresh stood for 4 to 37 ms.
+
+That measurement found one fault. A window of recordings that was still being fetched as
+the app stopped being seen was played once it arrived. The pause of the scene had found no
+player to pause. The player was paused 0.3 seconds later, as its floating picture became
+possible, and its place had not left the start.
+
+The tree holds a window that arrives while the scene is away, until the scene is active (§4,
+§11).
+
+A fourth measurement, on 2026-12-12, held such a window in the Mac app. Its first launches
+moved the window of the app: they minimised it or hid it as the recordings opened, or
+opened the recordings behind another app. Its later launches kept the app hidden from the
+start, and told the grid from inside whether the app was seen. In those the app was never
+visible and never active. That measures the model and the player of the platform, and not
+the signal of occlusion, which the launches above had measured.
+
+- **A window that arrived while the app was not seen was held**, in each launch of either
+  kind. Its player was opened and not played. Its place stood at the start for ten seconds.
+- **It played once the app was seen**, from its start, 24 to 40 ms after the player was
+  played. A window that plays as it arrives took 0.3 to 0.6 seconds.
+- **A scene that was back before the window arrived played the window as it arrived**, and
+  the player was played once.
+- **A held window that a person played went on** once the app was seen, and was not played
+  again. One that was left had no player, and the live view ran again.
+- **A window asked for while the app was not seen was held**: after a recording that played,
+  after one that a person had paused, and after recordings that were left and opened again.
+  Each played from its start once the app was seen. The later launches alone ran these.
+- **The plain rule held as before**: a recording that played was paused and played again
+  from its place, and one that a person had paused stayed paused.
+
+Not measured there: what the window draws, since the app was not seen, and a window that a
+daemon refuses.
+
+### 3.27 The tests of the package in an iOS simulator (2026-12-11)
+
+Until this date the tests of the Swift package `apple/IrisKit` ran on macOS alone, under
+`swift test`. On the test Mac, with Xcode 27.2, they ran inside an iPhone simulator of iOS
+27.2. The command ran in the directory of the package:
+
+`xcodebuild test -scheme IrisKit-Package -destination 'platform=iOS Simulator,id=<udid>'`
+
+The command also named a directory for its build (`-derivedDataPath`). The scheme holds both
+test targets of the package, the tests of the viewer and the tests of the binding.
+
+What held:
+
+- **The tests start.** `xcodebuild test` started its test process in the simulator. On the
+  systems of §3.5 and §3.7 it did not.
+- **The binding passes its tests in an iOS simulator.** The 137 tests of
+  `apple/IrisKit/Tests/IrisFFITests/` passed there. Each calls an export of `iris-ffi`
+  through the generated Swift, over the library built for the simulator.
+- **The viewer passes its tests there too**, once the three faults below were out of the
+  tests. None of the three was in the sources of the package.
+- **A run in the simulator counts five tests fewer than a run on macOS.** On 2026-12-12 the
+  result bundle of a run counted 1,491 tests, of which 1,476 passed and 15 were skipped. The
+  15 are of three suites of the viewer that run only when a variable of the environment asks.
+  On that date `swift test` counted 1,496 on macOS, the same 15 among them. The five more are
+  for macOS alone: they stand inside the two `#if os(macOS)` blocks of the tests, which are
+  the only conditions on a platform there. The binding has 137 tests on either platform.
+  The whole runs of 2026-12-11 counted 1,471, the 15 among them, on a tree that held twenty
+  tests fewer.
+- **A run costs under a minute.** It took 44 s with a full build and a simulator that was
+  shut down, and 14 to 16 s with an incremental build. Without a build, on a booted
+  simulator, it took 4 to 5 s.
+
+What the run found:
+
+- **Two tests of one target had one name, and a run that met them lost tests.** Two
+  functions under `@Test`, in two files of the tests of the viewer, had one name. Swift
+  accepts the pair as an overload, and one of the two was asynchronous. Both report to
+  `xcodebuild` under one identifier. When the second started while the first ran,
+  `xcodebuild` dropped its connection to the test process. The test process logged "Exiting
+  due to IDE disconnection" and exited with status 74. `xcodebuild` then launched it again
+  for the tests that had not ended. `swift test` has no such connection and never showed the
+  fault. `xcodebuild test` for the destination `platform=macOS` showed it too.
+- **After such a disconnection the exit status of `xcodebuild` says nothing.** Three whole
+  runs ended with `** TEST EXECUTE SUCCEEDED **` and status 0 after they recorded 632, 669,
+  and 761 tests. A whole run of the same tree recorded 1,471. One of the three printed two
+  failed tests in its log, and its result bundle said that the run passed. The log of such a
+  run holds "Restarting after unexpected exit, crash, or test timeout". One run printed only
+  "*** If you believe this error represents a bug".
+- **Three tests of a live session failed on timing, and only in a whole run.** Each holds a
+  limit of silence of 300 ms, which runs from the first receive and so covers the handshake.
+  A whole run starts every test at once. The handshake of a session then took 0.32 to 0.67 s
+  in the simulator, and 0.025 to 0.078 s on macOS.
+- **A test of an export failed in some runs on both platforms.** It listed its directory
+  before the download that it had cancelled ended, and found a second file there. That
+  happened in 14 runs of 300 in the simulator and in 2 of 300 on macOS.
+- **The output of `xcodebuild` is no full record of a run.** The log of one whole run of
+  2026-12-11 lacked the line that says a test passed for 6 of the tests of the viewer that
+  it says were started. The result bundle of that run counted each as passed. The log of a
+  run of 2026-12-12 held the line for each of the 1,339 that it started.
+
+What the tree does about each:
+
+- **One of the two tests has another name**, and `just standards` refuses the pair
+  (`STANDARDS.md` §1). In one test target of a Swift package, no two functions under `@Test`
+  have one name. A test target is a directory directly under a `Tests` directory. The name
+  is the identifier alone, so two tests whose names differ only in parameters are refused.
+  Two tests of one name inside two types are refused too: the rule reads no type. Two
+  targets may each hold a test of one name, as four names of the tree stand in both. The
+  rule takes no waiver, since a waiver would let a run lose its tests.
+- **Each of the three tests of a live session waits before it starts its session.** It waits
+  until a session of the process hears its first message within a third of its limit.
+- **The test of the export waits for the end of the download that it cancelled**, a second
+  at most, before it lists its directory.
+- **`just apple-check` runs the tests in an iPhone simulator**, after `swift test` and
+  before the builds of the app (§4, §11). The step picks the simulator from the list that
+  `xcrun simctl list devices available --json` prints: an iPhone of the newest iOS runtime
+  listed, and a booted one before any other. It boots none, shuts none down, and erases
+  none.
+- **The step does not pass a run on its exit status alone.** It keeps the output of
+  `xcodebuild` in a log and has it write a result bundle. A run fails when `xcodebuild`
+  fails, and when the log holds either of the two lines above. It fails unless the summary
+  of the bundle says `Passed`, counts no failed test, and counts at least one test. The
+  summary is what `xcrun xcresulttool get test-results summary` prints, and the step reads
+  its keys `result`, `totalTestCount`, `passedTests`, `failedTests`, and `skippedTests`. A
+  run that passed prints how many tests passed and how many were skipped, from the bundle
+  and not from the log.
+- **The step compares no count with the count of macOS.** A run does not say how many
+  tests are for macOS alone, and a number written into the tool would be wrong at the next
+  such test.
+
+With the three faults out of the tests, 35 whole runs in the simulator on 2026-12-11 had no
+restart and no failed test. On that date the test of one name was given back the name of the
+other by hand, and `just standards` named both places; the change was not kept. On
+2026-12-12 `just apple-check` passed on the test Mac with the line `apple-check: 1476 tests
+of the package passed in an iOS simulator, 15 skipped`.
+
+Not known:
+
+- Why `xcodebuild` drops its connection when two tests report under one identifier. It is
+  **unverified** whether two tests of one name inside two types report under one.
+- Whether a run that lost its test process always leaves one of the two lines. Three runs
+  of three left one. A run that left neither, with a bundle that says `Passed` and counts a
+  test, would pass the step.
+- Why a burst of loopback connections is slower to set up in the simulator than on macOS.
+- Why the log of one run lacked six lines.
+- The tests on an iOS device (§10).
+
+### 3.28 What the viewer's code and its gate cost (2026-12-12)
+
+On 2026-12-12 and 2026-12-13 the Swift of the viewer and the tools around it were read for
+work done more often than it need be, and each suspicion was measured before a change. The
+measuring suites were written for it and are not kept in the tree. Each ran on the test Mac
+in a release build of the package's tests, in `apple/IrisKit`, as
+`IRIS_AUDIT=1 swift test -c release -Xswiftc -enable-testing --filter` and the name of the
+suite. The figures are medians. Other builds ran beside the runs of 2026-12-13.
+
+What held:
+
+- The live path copies no sample: the decode of a fragment took 1.4 µs from a sample of four
+  bytes to one of 2 MB. No observed value changes at a sample.
+- A paused recording does no work at a reading (the entry of playback in §11).
+- No request is made twice, and nothing grows faster than what it reads.
+
+What was found, and what the tree does:
+
+| what | before | after |
+|---|---|---|
+| a body of 1,000,000 bytes from the fixture on the loopback, read by the transport | 10.9 to 13.2 ms, a byte at a time | 1.0 to 1.5 ms, in the pieces the session hands over |
+| a receive of a live socket over buffered messages | 29.6 to 36.4 µs, a race against a clock for each | 15.9 to 17.9 µs, one watchdog for the session |
+| the bookkeeping of the limit of silence at a receive | 4.5 to 5.2 µs | 36 to 41 ns |
+| the timeline bar of a day of 50,000 events while a recording plays | about 68 ms of the main thread a second | about 0.4 ms (§11) |
+| the load of a window with one page of events, at 20 ms a request | 111 ms | 65 ms (§11) |
+| `just apple-check` over a tree in which nothing changed | 119.8 s | 15.8 s |
+| `iris-tools standards tree`, a debug build, three runs | 5.7 to 6.1 s | 4.3 to 4.7 s |
+
+- **The gate.** `just apple-ffi` emptied `apple/IrisKit/Generated/` and wrote it again at
+  each run, so every build after it compiled all the Swift again. The step packages under
+  its target directory and replaces the package only when it differs (§4, §11). With Swift
+  that had changed, `just apple-check` took 80.3 s.
+- **The standards check.** Timed with `/usr/bin/time -p target/debug/iris-tools standards
+  tree`. The search for a hardware address allocated at each line, and the lines of the
+  signatures of a Rust file were counted from its start each time. A build of the tool at
+  `opt-level` 3 ran the check in 0.85 to 1.17 s, and no manifest was changed for it.
+- **A sheet over the grid.** On an iPhone the tiles played on under a sheet. The grid is
+  told of the sheet (§4). This was read in the code and held by tests, and not measured.
+  §3.24 saw the tiles stand still under a sheet and play again after it, by touch on a
+  simulator.
+- **A camera list that differs.** Every tile was made again and every session opened again.
+  The grid takes over the tiles of the cameras that stay (§4).
+
+Two defects were found beside the costs, each by a test that failed first:
+
+- A download cancelled before it started never ended. On 2026-12-13 a data task made in a
+  session 0.5 s after `invalidateAndCancel()` raised `NSGenericException`, "Task created in a
+  session that has been invalidated". A task made at once after it never ended. A task that
+  existed when the session was cancelled ended as cancelled before it was resumed. The
+  download refuses a task that is cancelled already, makes its data task before it can be
+  cancelled, and keeps an end that arrives before anything waits for it.
+- A view stopped and started again could run its feed before the reset of the stop: 9 of
+  20,000 rounds reset after the first message of the second run. The view keeps the reset,
+  and a run waits for it. The same rounds then failed none.
+
+What the tree leaves:
+
+- A feed that fails asks again every 2 s with no longer wait
+  (`crates/iris-client/src/live/reconnect.rs`), as in the Linux viewer.
+- Nothing in the viewer bounds what a renderer holds. Whether the platform bounds it is
+  **unverified**.
+- Each sample crosses to the main actor to be enqueued: 11.8 µs with the crossing against
+  1.8 µs without, 480 times a second for sixteen tiles at 30 frames a second.
+- The transport's delegate of a task is **unverified** on an iPhone. `just apple-check`
+  runs its tests in an iOS simulator.
+
 ## 4. Decisions and what settles each
 
 | Decision | Basis | Check |
 |---|---|---|
-| The interface and all decode and display are Swift, in one SwiftUI target for iOS and macOS | Hardware HEVC is reached through AVFoundation and VideoToolbox; from Rust every such call is `unsafe` | §3.5 built a macOS app, an iOS simulator app, and an unsigned iOS device app from one XcodeGen description, each over a Rust library. The app of §11 is a SwiftUI interface in one target, built and signed for both platforms. It decodes nothing. Display on either platform is **unverified** |
-| The rules a viewer applies are in the Rust library crate `iris-client`. The Linux viewer uses it, and the Apple viewer takes it under UniFFI | One implementation of answer validation, playlist rewriting, the timeline, and fragment parsing; rule 8's fuzz targets come with it | §3.5 put `iris-core` and `iris-mp4` under a Swift app through UniFFI. The Linux viewer uses every part of `iris-client` but the live decoder (§5), with its transport in `iris-transport` (`crates/iris-gui/Cargo.toml`). The binding `iris-ffi` exports the origin of `iris-client` through UniFFI, with tests that call it from Rust (§11). `iris-client` in a Swift app is **unverified** |
+| The interface and all decode and display are Swift, in one SwiftUI target for iOS and macOS | Hardware HEVC is reached through AVFoundation and VideoToolbox; from Rust every such call is `unsafe` | §3.5 built a macOS app, an iOS simulator app, and an unsigned iOS device app from one XcodeGen description, each over a Rust library. The app of §11 is a SwiftUI interface in one target, built and signed for both platforms. §3.9 drew live pictures through it on a Mac and on an iPhone, and §3.10 played recordings through it on both |
+| The rules a viewer applies are in the Rust library crate `iris-client`. The Linux viewer uses it, and the Apple viewer takes it under UniFFI | One implementation of answer validation, playlist rewriting, the timeline, and fragment parsing; rule 8's fuzz targets come with it | §3.5 put `iris-core` and `iris-mp4` under a Swift app through UniFFI. The Linux viewer uses every part of `iris-client` but the live decoder and the check of a downloaded export (§5), with its transport in `iris-transport` (`crates/iris-gui/Cargo.toml`). The binding `iris-ffi` exports the parts that the Apple viewer calls, each with a Swift test (the row of the binding below, §11). The app ran them against the test daemon on a Mac and on an iPhone (§3.9 to §3.16) |
 | A binding crate `iris-ffi` is the one place generated `unsafe` lives, and holds no hand-written `unsafe` | The code that UniFFI generates contains `unsafe` (§3.5). `STANDARDS.md` §6 says: "`unsafe` is forbidden. If a need appears, it goes in its own crate with a `SAFETY:` comment and a benchmark that justifies it." | §3.5: `forbid` refuses hand-written `unsafe` in such a crate and does not read the generated code, a dated observation. The crate `iris-ffi` builds under that lint with the scaffolding of UniFFI in it (§11). `STANDARDS.md` §6 names the crate beside the one hand-written need for `unsafe`, in the vendored retina |
-| `iris-client` does no input or output: it builds requests and checks answers, and Swift's `URLSession` carries them | The media is fetched by AVPlayer whatever the library does; a background `URLSession` finishes a download after the app is suspended; the bearer stays out of Rust; the crate keeps no C dependency | §3.1 read the live feed and §3.2 the playlists through `URLSession`; `cargo tree` lists no networking, TLS, or C crate under `iris-client` (§11); background downloads **unverified** |
-| The Linux viewer's transport is Rust, in the crate `iris-transport`, which depends on `iris-client` | The Linux viewer has no `URLSession`. The request builders and the answer checks stay in `iris-client`, where a Swift transport would use the same ones, and `iris-client` keeps one concern, the rules (`STANDARDS.md` §4) | On 2026-11-18 `cargo tree --locked --workspace -i iris-transport` listed `iris-gui` alone. Its tests run against fixture servers and loopback WebSockets in the same crate. A test of `irisd` runs the transport against the daemon itself (`crates/irisd/tests/viewer.rs`, §11). `iris-tools viewer-check` ran its reads, its live feeds, and its export download against the test daemon (§11); what no run covers is in §10 |
+| `iris-client` does no input or output: it builds requests and checks answers, and Swift's `URLSession` carries them | The media is fetched by AVPlayer whatever the library does; a background `URLSession` finishes a download after the app is suspended; the bearer stays out of Rust; the crate keeps no C dependency | §3.1 read the live feed and §3.2 the playlists through `URLSession`. The transport, the live socket, and the export downloader of `apple/IrisKit` carry them so (§11). `cargo tree` lists no networking, TLS, or C crate under `iris-client` (§11). The app makes no background session, which carries no data task (§3.11), so a background download is **unverified** (§10) |
+| The Linux viewer's transport is Rust, in the crate `iris-transport`, which depends on `iris-client` | The Linux viewer has no `URLSession`. The request builders and the answer checks stay in `iris-client`, where a Swift transport would use the same ones, and `iris-client` keeps one concern, the rules (`STANDARDS.md` §4) | The manifests of `iris-gui` and of `iris-tools` name `iris-transport` as a dependency, and that of `irisd` names it for its tests. Its tests run against fixture servers and loopback WebSockets in the same crate. A test of `irisd` runs the transport against the daemon itself (`crates/irisd/tests/viewer.rs`, §11). `iris-tools viewer-check` ran its reads, its live feeds, and its export download against the test daemon (§11); what no run covers is in §10 |
 | A plain-HTTP origin is accepted only for a host on the loopback or at an address in a private or shared range. The app says that the bearer and the video travel unencrypted there. An `https` origin is verified by the system's trust | The Linux viewer refuses plain HTTP off the loopback without `--allow-insecure-http`; the Apple viewer is for the daemon's network or a tunnel to it | RFC 1918 §3 and RFC 6598 §7 give the ranges (§1), and `PlainHttp::PrivateAddresses` admits them (`crates/iris-client/src/origin.rs`). That a tunnel or an overlay network numbers its peers from `100.64/10` is **unverified**: no source is recorded for it. RFC 6598 §1 says of that range: "Shared Address Space can only be used in Service Provider networks or on routing equipment that is able to do address translation across router interfaces when the addresses are identical on two different interfaces." By that text an address in the range can be a host in a service provider's network, and the policy would send it the bearer and the video unencrypted. The app's statement and the system's trust are **unverified** |
 | A reverse proxy under a private certificate authority is outside the first client | AVPlayer fetches media itself and takes no trust from the app (§2) | **unverified**; it would need the resource loader to carry the media |
-| Live picture: WebSocket, `iris_client::live::LiveDecoder` over the daemon's fragment reader, `CMSampleBuffer`, `AVSampleBufferVideoRenderer` | The feed is one sample per fragment; the hardware decoder takes it as it is | §3.1 for decode. §3.6 ran every live feed of the test daemon through `LiveDecoder`, and ffmpeg decoded each sample it placed. The fuzz target `live_sample` runs the decoder on arbitrary bytes. §3.9 drew feeds through the receiver of a display layer's renderer, in a window on a Mac and in the app on an iPhone, and a person saw the pictures move on both |
+| Live picture: WebSocket, `iris_client::live::LiveDecoder` over the daemon's fragment reader, `CMSampleBuffer`, `AVSampleBufferVideoRenderer` | The feed is one sample per fragment; the hardware decoder takes it as it is | §3.1 for decode. §3.6 ran every live feed of the test daemon through `LiveDecoder`, and ffmpeg decoded each sample it placed. The fuzz target `live_sample` runs the decoder on arbitrary bytes. §3.9 drew feeds through the receiver of a display layer's renderer, in a window on a Mac and in the app on an iPhone, and the pictures were seen to move on both |
 | A frame is timed by its `tfdt` decode time | Live durations are constant and gaps show only in `tfdt` | §3.1, and §3.6 through `LiveDecoder`, both dated observations |
 | The format description comes from the three parameter sets of `hvcC`, which `iris_mp4::decoder_config` reads and checks; a length size other than four bytes is refused | `CMFormatDescription.h`; the daemon writes four (`third_party/retina/src/codec/h265/record.rs`), and `iris_mp4::decoder_config::parse_hvcc` refuses any other | §3.1 |
 | The readers of `hvcC` and of `esds` are in `iris-mp4`. `LiveDecoder` uses both, and the replay server uses the `hvcC` reader | Each reads a decoder configuration, and each reader faces the network (rule 8) | `DecoderConfig::parse` read the test daemon's init segments (§11). ffmpeg decoded the daemon's samples by the parameter sets and the AudioSpecificConfig that it gave (§3.6). It also read an `hev1` and an `mp4a` init segment that ffmpeg wrote (§11). The fuzz target `decoder_config` runs both readers |
 | A live message crosses into Rust as `&[u8]` without a copy, which UniFFI allows in argument position alone (§3.7). A sample comes back as an offset and a length into the message Swift holds. A value in an `Option` or in a record is copied, as the body of an answer is (the body row below) | No copy in, and nothing but a small record out | The record is `iris_client::live::LiveSample`, whose `offset()` counts from the first byte of the message (`crates/iris-client/src/live/decoder.rs`). That `&[u8]` crosses without a copy, at 1.3 to 3.1 µs a frame, is a dated observation of §3.5, **unverified** beyond it |
 | The view shows the frames a session opens with as they arrive, and holds no rule that hides them | A session opens with up to 1.9 s of media since the last sync frame, and all of it arrives in under 0.1 s (§3.9). Shown on arrival, those frames pass in a few refreshes of the display. A rule that hid them until the session is level with the camera would add state to every view for that tenth of a second | §3.9 measured how eight sessions opened: 0.27 to 1.90 s of media in 10 to 80 ms. That a person sees no fast run at the start of a session is **unverified**: no one watched the runs of §3.9 for it |
-| A tile of the grid shows each frame as it decodes. The focused view holds its picture half a second from its first frame, with sound or without | A keyframe of a main stream reaches the app a third of a second late, and the frames behind it wait (§3.18, §3.19). Shown on arrival, the picture of the focused view runs late for them every two seconds. A tile plays a sub stream, which is late by less, in a small picture. `13-audio.md` §10.4 holds the picture of the Linux viewer only once the audio feed delivers | §3.19 for the size of the hold. The tests of the clock, of the pairing, and of a session through the sink of a focused view and of a tile (§11). §3.9: frames enqueued for immediate display were all taken and none was dropped, with 16 tiles in a window on a Mac. Frames timed by the synchronizer with no hold lost 4 to 5 % as late. Receipt is uneven (§3.1, §3.9), and one player in §2 added a hold for that reason. A person who watched six tiles on an iPhone and four on a Mac, shown on arrival, kept this way for views without sound. No measure of how evenly a picture moves is recorded |
-| Live sound: the audio feed goes into `AVSampleBufferAudioRenderer` through a receiver. One `AVSampleBufferRenderSynchronizer` gives that receiver and the video renderer's, each with `sampleBufferReceiver(adding:)`. `iris_client::sound_clock` places sound against picture by the rule of `13-audio.md` §10.4 | The SDK's guidance (§1). For Swift from 27 the synchronizer's `addRenderer:` and the audio renderer's `enqueue` and `flush` are deprecated in favor of the receivers (§1). The Linux viewer and the Apple viewer place sound by one rule | decode in §3.1. The Linux viewer places its feeds through `iris_client::sound_clock` (`crates/iris-gui/src/sound.rs`). §3.9 gave one synchronizer the receivers of both renderers on a Mac, and each took its samples, muted. The sink of the sound takes its receiver from the synchronizer of the sink of the picture, and the focused view plays the sound behind a button (§11). A person heard it on an iPhone and on a Mac (§11). How far the sound is from its picture is **unverified**. So is the route the header names through `addReceiver(_:)`, which neither SDK's interface declares |
+| A tile of the grid shows each frame as it decodes, until its sound first plays. From then its picture is held half a second, with the sound on or off, for as long as the tile lives. The focused view holds its picture half a second from its first frame, with sound or without, and so does a view of a main stream in an open group | A keyframe of a main stream reaches the app a third of a second late, and the frames behind it wait (§3.18, §3.19). Shown on arrival, the picture of the focused view runs late for them every two seconds. A tile plays a sub stream, which is late by less, in a small picture. `13-audio.md` §10.4 holds the picture of the Linux viewer only once the audio feed delivers, and a tile of the grid follows that rule. The clock of `iris-client` keeps its mapping once a sound has put it in force, so a tile stays held after its sound is turned off: known, and accepted | §3.19 for the size of the hold. A tile whose sound has played, and its picture as the hold begins, are **unverified** (§10). The tests of the clock, of the pairing, and of a session through the sink of a focused view and of a tile (§11). §3.9: frames enqueued for immediate display were all taken and none was dropped, with 16 tiles in a window on a Mac. Frames timed by the synchronizer with no hold lost 4 to 5 % as late. Receipt is uneven (§3.1, §3.9), and one player in §2 added a hold for that reason. Tiles shown on arrival were seen to move on an iPhone and on a Mac (§3.9). No measure of how evenly a picture moves is recorded |
+| Live sound: the audio feed goes into `AVSampleBufferAudioRenderer` through a receiver. One `AVSampleBufferRenderSynchronizer` gives that receiver and the video renderer's, each with `sampleBufferReceiver(adding:)`. `iris_client::sound_clock` places sound against picture by the rule of `13-audio.md` §10.4 | The SDK's guidance (§1). For Swift from 27 the synchronizer's `addRenderer:` and the audio renderer's `enqueue` and `flush` are deprecated in favor of the receivers (§1). The Linux viewer and the Apple viewer place sound by one rule | decode in §3.1. The Linux viewer places its feeds through `iris_client::sound_clock` (`crates/iris-gui/src/sound.rs`). §3.9 gave one synchronizer the receivers of both renderers on a Mac, and each took its samples, muted. The sink of the sound takes its receiver from the synchronizer of the sink of the picture. The focused view, a tile of the grid, and a view of an open group each play the sound behind a button, and any number of them sound at once (§11). The sound of a camera is one state: the grid carries it from the tile to a view of a group and to a focus, and back as each is left (§11). A grid made for a list that arrives again shows the sounds that were on and the group that was open, by the tests of the connection and of the grid (§11). In the app that is **unverified** (§10). The sound of a focused view was heard on an iPhone and on a Mac (§11). The sound of a tile, and several sounds at once, are **unverified** (§10). How far the sound is from its picture is **unverified**. So is the route the header names through `addReceiver(_:)`, which neither SDK's interface declares |
 | On a lost decoder, which the receiver's `enqueue` result reports (`cancelledDueToFlushRequiredToResume`, §1), the view flushes the receiver and opens a fresh session | A session opens at a sync frame; waiting in the running one may take a whole group of pictures | §3.9: after 35 s in the background on an iPhone every session had failed, the feeds connected again, each fresh session flushed its receiver, and the pictures returned. No enqueue reported a lost decoder in that run, so the report itself is **unverified** |
-| The grid plays sub streams, one decoder per visible tile, up to sixteen tiles at once. A focused camera plays its main stream alone. Nothing plays while the scene of the app is in the background | §2; a tile's decoder is released when it leaves the screen | §3.9 drew 16 streams of 1920×1080 at once in a window on a Mac, each at 30 frames a second with none dropped, and 16 in the app on an iPhone at the same rate. Neither run met a ceiling |
+| The grid plays sub streams, one decoder per visible tile, up to sixteen tiles at once, in the order that the owner of the device gave the cameras. An open group plays its cameras alone, under the same cap: their main streams when it shows four at most, and their sub streams otherwise. A group has a separate order for its cameras, which the owner gives it apart from the order of the grid. A focused camera plays its main stream alone. Nothing plays while the scene of the app is in the background, but for a focused view whose picture floats (the row of that view below). On an iPhone no tile and no view of a group plays while a sheet covers them, and their sounds wait with them | §2; a tile's decoder is released when it leaves the screen. The order and the groups are a preference of the viewer, kept on the device for each origin, and the API of the daemon has no part in them | §3.9 drew 16 streams of 1920×1080 at once in a window on a Mac, each at 30 frames a second with none dropped, and 16 in the app on an iPhone at the same rate. Neither run met a ceiling. The tests of the grid and of the layout (§11). Four main streams at once in a group are **unverified**: no device has shown them (§10) |
+| The button of a sound shows how the sound stands, and the button of a tile is never disabled. The reason of a refused name of a group stands over its field. A name typed in the editor of a group is given as the editor is left. An open group is arranged from where it is open | A sound that is on and does not play would look as one that plays. A disabled button over a tile may pass its tap to the tile, which focuses. A keyboard covers what is under a field. A typed name that is dropped is lost without a word | The rule of the standing has its tests (§11). A simulator showed the views by touch (§3.24). On a device they are **unverified** (§10) |
 | Recorded playback: the client fetches playlists with the bearer, `iris-client` checks and rewrites them, and an `AVAssetResourceLoaderDelegate` hands them to AVPlayer | The bearer cannot ride on AVPlayer's requests (§1); the media URIs carry capabilities | §3.2, whose probe made the references absolute itself. `iris_client::playback` gives each playlist body the name a player requests (`crates/iris-client/src/playback.rs`). §3.10 played the playlists that `iris_client::vod` rewrites, through the loader of the tree, on a Mac and on an iPhone |
 | Playback of a main stream with recorded audio plays its sound, through a multivariant playlist that `iris_client::vod` builds, as the Linux viewer's playback does | `crates/iris-client/src/vod.rs` builds it and names its two media playlists | §3.2 played the daemon's multivariant playlist through a proxy. §3.10 played the playlist that `iris_client::vod` builds, with direct media and both tracks enabled, muted. Sound against picture is **unverified** |
 | A client plays one recorded window at a time | §3.2: four to five connections for one playlist with audio, against the daemon's bound on streaming media answers shared by every client | **unverified** against that bound |
-| A viewer reads the events of a window in pages of 2000 by the daemon's cursor, one request after another, until a page comes back empty, to at most 100,000 events. `iris_client::api::EventPages` holds the rule, and it refuses a page that is out of order, that does not follow its cursor, or that repeats an id. | One page does not list a window (§3.20: 10,000 at the largest page against 29,186 in a day); the catalog says a short page does not end the range (`crates/iris-catalog/src/handle.rs`). | §3.20 for the cursor against a daemon, and the 0.9 s that the sixteen answers of that day took. The tests of `pages.rs` and of `crates/iris-transport/src/client.rs` read pages from fixtures. The transport of the Linux viewer and the loader of the Apple viewer each read the events of a day from the test daemon through the pages (§11). A window past 100,000 events is **unverified**, and so is a page that ends inside a group of events of one time. |
+| A viewer reads the events of a window in pages of 2000 by the daemon's cursor, one request after another, until a page comes back empty, to at most 100,000 events. `iris_client::api::EventPages` holds the rule, and it refuses a page that is out of order, that does not follow its cursor, or that repeats an id. | One page does not list a window (§3.20: a day held more events than the 10,000 of the largest page); the catalog says a short page does not end the range (`crates/iris-catalog/src/handle.rs`). | §3.20 for the cursor against a daemon, and the 0.9 s that the pages of that day took together. The tests of `pages.rs` and of `crates/iris-transport/src/client.rs` read pages from fixtures. The transport of the Linux viewer and the loader of the Apple viewer each read the events of a day from the test daemon through the pages (§11). A window past 100,000 events is **unverified**, and so is a page that ends inside a group of events of one time. |
 | The unsupported header option is not used | Apple's statement (§1) | the statement; §3.2 shows the supported way suffices |
 | Position maps to wall time through `#IRIS-FRAGMENT`, read by `iris_client::vod` and mapped by `iris_client::timeline_model` | RFC 8216 §4.1; a recorded playlist carries no `EXT-X-PROGRAM-DATE-TIME` | The Linux viewer seeks and draws its playhead through the model (`crates/iris-gui/src/timeline.rs`, `crates/iris-gui/src/playback.rs`). §3.10: the duration of an item was within 1 ms of the sum of the fragments' ticks, and a position after a seek with no tolerance was its target |
 | A keyframe or an export is downloaded to a file before it is opened | Those routes read no `Range` | §3.2, a dated observation. In the daemon only the route of a recording file reads the `Range` header (`crates/iris-api/src/segments.rs`) |
 | An export is downloaded by a data task, which becomes a download task once `iris-client` has passed its head | The head is checked before any of the body is kept, and the message of a refusal is read under the rule of the request | §3.11. The tests of the downloader at a fixture on the loopback (§11) |
 | An export is kept once `iris-client` finds its file whole | A download task ends without an error on a body that the daemon cut short | §3.11: the HTTP stack of the daemon, and real exports cut at every fragment boundary. The tests of `iris_client::export_file` (§11). One cut passes (§10) |
-| The binding reads the file of an export, and the rule of the check is in `iris-client` | `iris-client` does no input or output, and the scan of a file seeks through it | `crates/iris-ffi/src/export.rs` is the one file of the binding that opens a file, and §3.11 kept an export only after the check of its file passed |
+| The binding reads the file of an export, and the rule of the check is in `iris-client` | `iris-client` does no input or output, and the scan of a file seeks through it | `crates/iris-ffi/src/export.rs` is the one file of the binding that opens a file, and §3.11 kept an export only after the check of its file passed. The file bounds what it reads: 1,048,576 fragments of a scan, and 9 MiB of init segment |
 | A download holds a user-initiated activity of the process | A Mac slows the network of an app that is not in front | §3.11: 47 s with the activity, 212 s without |
 | A cancel of a download ends its session | A cancel sent to the data task that became a download task does nothing | §3.11 |
 | The progress of an export is a count of bytes | The answer declares no length | §3.11 |
@@ -1338,22 +1882,27 @@ A coded export was kept as a file and reported as written.
 | The focused live view and recorded playback each offer Picture in Picture, and a view that stops brings its picture back | Both platforms float both layers (§3.14) | §3.14. The tests of the model, of the grid, and of playback over a stand-in for the controller (§11) |
 | The app has the audio background mode, and a focused view holds the audio of the device quietly, mixed with the sound of other apps, while it is focused | An iPhone floats no picture without the mode and an active audio session, and the option that mixes leaves the sound of other apps alone | §3.14, on an iPhone. The tests of who holds the audio (§11) |
 | A focused view whose picture floats runs while the scene is in the background, and playback whose picture floats is not paused there. Playback whose picture comes back there is paused | The picture is still seen. A feed that the grid runs in the background stays live | §3.14, on an iPhone, for the focused view and for playback. A test alone holds the pause of playback whose picture comes back (§10) |
+| Playback that the scene paused while it played plays again once the scene is active, on an iPhone and on a Mac. A window that arrives while the scene is away is held, with its player opened and not played, and plays once the scene is active. Playback that a person played or paused since the pause of the scene is left as it is, and so is playback that was paused before it. A pause of playback whose picture comes back in the background is a pause of the scene, and is played again too | The live views run again and the sounds play again once the scene is active, and a recording that stays paused is the one thing that does not come back. A Mac window is covered and seen again in ordinary use (§3.26). The playback alone is told when a person plays or pauses, so the grid cannot keep the pause. A pause that kept nothing while a window was fetched left that window to play unseen in the Mac app (§3.26) | The tests of the grid and of the playback (§11). §3.24 saw a recording play again by touch on a simulator. §3.26 measured that, and a held window, in the Mac app. Both rules are **unverified** on a device (§10) |
+| On an iPhone whose height is compact, the playback screen shows the picture at the leading side and its controls beside it, in a column 360 points wide that scrolls. One layout holds the two and changes its direction with the height. A Mac and an iPhone held upright keep the controls under the picture | Under the picture, the thumbnails, the timeline, and the rows of controls took the lower 60% of the height of a phone held on its side. The picture was smaller there than on a phone held upright (§3.24). A column as wide as the content of a phone held upright fits each row as that phone does. A layout that changes its direction keeps the identity of its views, so a turn opens no window again and stops no player | No test draws the view. §3.24 measured the two columns and the picture by touch on a simulator, and a recording that played on through a turn. On a device they are **unverified** (§10) |
+| On an iPhone each button of the playback screen takes a touch over 44 points each way at least. `touchArea()` sets the area on the label of a control, and `touchAreaForButtons()` on each button of a row (`apple/Iris/TouchArea.swift`). A row keeps no margin over or under its touch areas. On a Mac nothing changes | A control takes a touch over its label. The label of a button that draws a picture alone is its glyph, which was 12 to 17 points wide on the playback screen (§3.24). 44 points each way is the least area that the guidelines of the platform give a control | No test draws the view. §3.24 measured the areas and the rows by touch on a simulator, and a touch near the edge of an area acted. On a device they are **unverified** (§10) |
+| A Mac tells the grid the scene from whether the app is seen: active while the occlusion state of the application holds `visible`, and the background while it does not. The root view reads the state as it appears and at each notification of a change. It passes no scene phase to the grid there, and the app holds no activity of the system for its live views | The scene phase of a Mac reads active for a window that another app covers, and inactive for a minimised one. Occlusion alone changed in every state. Views that play on unseen cost the daemon sessions, and the system slows them until they fail. The application is seen while any window of the app is, a sheet among them | §3.26 measured the signals and the fall. Two tests hold the mapping, and the tests of the grid hold what the background stops (§11). §3.26 also measured the app with the rule: its stop, its start again, and a first appearance of the window. None of it was seen on a screen (§10) |
 | A search for cameras is one probe of three seconds that the daemon sends, and a later search takes the place of an earlier one | The Linux viewer probes for three seconds. The devices are on the network of the daemon, which the viewer may not be on | §3.15. The tests of the model (§11) |
 | The rules of the form that adds a camera are those of `iris-client`, which the Linux viewer takes too | Two viewers with a copy each would drift (§5) | The tests of `iris_client::forms`, and the display tests of the Linux viewer, which run its form, and the run of §3.16 added a camera through it |
 | The password of a camera and its stream URLs cross the binding as arguments, and the profiles of a lookup as an object | A generated Swift struct prints each of its fields (§3.16) | The tests of the binding and of the model search each printed text for a sentinel password (§11) |
 | The form holds the password until the daemon has added the camera, keeps it nowhere else, and a dump of the form shows no field | The daemon holds the credentials of its cameras, and the viewer needs them for the two requests alone | The tests of the model (§11), and §3.16 held the password until the add and none after it |
-| The connection lists its cameras again after an add or a removal, and the views of the list before it close with their grid | The grid is made of one camera list, so a removed camera has no tile in the next | The tests of the connection (§11), and §3.16 listed the added camera and none after the removal |
-| A camera is removed after a question, and only one that the API added shows the button | The daemon refuses the removal of a configured camera with 409 (§3.16), and the Linux viewer asks first | §3.17 shows the button of an added camera and the question on a screen |
+| The connection lists its cameras again after an add or a removal. The list that differs makes the grid again. That grid takes over the views of the cameras that both lists hold, whose sessions run on, and the views of a camera that left close with the grid before it | The grid is made of one camera list, so a removed camera has no tile in the next | The tests of the connection (§11), and §3.16 listed the added camera and none after the removal |
+| A list that is asked for again while the list of that origin is shown, with its bearer, is a refresh. The list stays while the request runs. An answer with the same cameras leaves the grid and every session as they are. An answer with other cameras makes the grid again, which shows again the sounds that were on and the open group, and keeps the session of each camera that stays | A grid that is closed ends every session, leaves the focus, and starts each picture over. A list that did not change calls for none of it | The tests of the connection (§11). §3.24 records the grid closed and made again for a list that had not changed, and the grid that stayed under the rule, by touch on a simulator. §3.26 measured a list asked for again in the Mac app. On a device, and for a list that differs, the rule is **unverified** (§10) |
+| A camera is removed after a question, and only one that the API added shows the button. `Camera.isRemovable` holds the rule, and `Connection.remove` sends nothing for any other camera | The daemon refuses the removal of a configured camera with 409 (the test of provisioning in §11), and the Linux viewer asks first | §3.17 shows the button of an added camera and the question on a screen |
 | A thumbnail is laid over its cell and cut to it | As the content of its cell, a picture that fills the cell widens the strip and the view past a narrow screen | §3.17, at the width of a phone |
 | What a request of the form says is at the foot of the view, outside the fields that scroll | The button that adds is in the bar, and a refusal under the last field is out of sight | §3.17 |
 | The form says when its origin is plain HTTP | The bodies of its two requests hold the password of the camera | The tests of the model (§11). §3.17 shows the words on a screen |
 | A strip of twelve thumbnails comes from the keyframes of the stream that plays, two fetched at once | The Linux viewer shows twelve and fetches two at once. The main stream cost no more than the sub stream, and its recorded spans are those the timeline holds | §3.12 |
 | A thumbnail is made by `AVAssetImageGenerator` from a file of the keyframe answer, at 320 pixels at most | A keyframe answer opens once it is a file (§3.2) | §3.12. A test makes an image from a synthetic movie of one frame (§11) |
-| Each export keeps its file in a place of its own in a directory of the temporary directory, which an export that starts empties | A download that ends late cannot touch the file of the one that followed it, and a file does not outlast the playback it was made in | The tests of the export model (§11). **unverified** on a device |
+| Each export keeps its file in a separate place in a directory of the temporary directory, which an export that starts empties | A download that ends late cannot touch the file of the one that followed it, and a file does not outlast the playback it was made in | The tests of the export model (§11). **unverified** on a device |
 | The app does not play the low-latency playlist, which is outside this design (§6) | §3.3: 4 to 12 s behind over HTTP/1.1, a stall at each change of minute, and no sound | draft-22 Appendix B.1, whose low-latency delivery is over HTTP/2 or HTTP/3 where the daemon serves HTTP/1.1 (§1), and RFC 8216 §6.2.1, which the renaming at each minute breaks (§9.1); §3.3's figures are dated observations |
 | The app declares `NSAllowsLocalNetworking`, the address ranges of RFC 1918 §3 and RFC 6598 §7 as exceptions, and `NSLocalNetworkUsageDescription`. A tunnel that numbers its peers outside those ranges needs an `https` origin or a change of the policy of `iris-client`: `PlainHttp::PrivateAddresses` refuses plain HTTP to such an address whatever the exceptions name | §1 | The plist of the built app holds the keys (§11). On 2026-11-22 the app loaded the camera list from a plain-HTTP origin at an address of RFC 1918, on an iPhone and on a Mac (§11). A load at an address of the shared range is **unverified** in an app. That tunnels and overlay networks number their peers from those ranges is **unverified** too: no source is recorded for it. RFC 6598 §1 keeps the shared range to service provider networks and to equipment that translates addresses (the plain-HTTP row above) |
 | The bearer is kept in the Keychain, passed as an argument, and never placed in a UniFFI record | §3.5: a generated Swift struct prints its fields | §3.5 for the hazard. The store makes its queries over a fake layer in its tests (§11). In the signed app, on an iPhone and on a Mac, a bearer that was handed over was saved. The app remembers an origin only once the save succeeds, and it then listed the cameras (§11). A bearer read back at a later launch is **unverified** |
-| The deployment targets are iOS 27 and macOS 27 | The receiver that replaces the renderer's `enqueue` and `flush` for Swift starts there. It reports a lost decoder and a failed decode in its results (§1). So one code path serves both platforms, and nothing that path calls is deprecated there. The renderer's `requiresFlushToResumeDecoding`, its notification, and `AVSampleBufferVideoRendererDidFailToDecodeNotification`, which the SDKs deprecate for Swift from 27, are not used. A build is for the builder's devices (§6) | The SDKs' declarations (§1); §3 ran on macOS 27; iOS 27 **unverified** |
+| The deployment targets are iOS 27 and macOS 27 | The receiver that replaces the renderer's `enqueue` and `flush` for Swift starts there. It reports a lost decoder and a failed decode in its results (§1). So one code path serves both platforms, and nothing that path calls is deprecated there. The renderer's `requiresFlushToResumeDecoding`, its notification, and `AVSampleBufferVideoRendererDidFailToDecodeNotification`, which the SDKs deprecate for Swift from 27, are not used. A build is for the builder's devices (§6) | The SDKs' declarations (§1). §3 ran on macOS 27, in an iOS 27.2 simulator (§3.24, §3.27), and on an iPhone, whose system no record names (§3.9) |
 | Samples are enqueued through the receiver a render synchronizer gives for the renderer, each as a `CMReadySampleBuffer<CMSampleBuffer.DynamicContent>` made over the sample's range of the message (§1) | §1 | §3.9 enqueued each sample that way on a Mac, over a block buffer that points into the message. The renderer is that of a display layer: one made by itself takes no sample (§3.9). What the renderer does with the bytes after that is listed in §10 |
 | The XCFramework is built by `cargo rustc --crate-type staticlib` for five targets and wrapped in a Swift package; the Xcode project is generated from a description | §3.5 | `iris-tools apple ffi` builds the library that way and assembles the XCFramework, and the Swift package `apple/IrisKit` wraps it (§11). `apple/project.yml` is that description, and `iris-tools apple check` writes the project from it and builds the app (§11) |
 | Signing identifiers stay in a file git ignores | Rule 9 keeps a team and a bundle identifier out of the tree | The builds of §11 are signed for macOS and for iOS with the team and the identifier of that file, and git tracks neither. §11 records one installed and launched on an iPhone |
@@ -1364,7 +1913,7 @@ A coded export was kept as a file and reported as written.
 | A shape that is wrong for Rust too is fixed in `iris-client`. A shape that is only foreign to UniFFI is adapted in `iris-ffi`, in the change that brings the Swift that first calls it. For the app shell the binding adapts three. `Answer<'_>` crosses as a record of its head and the body. A URL crosses as its text. The wait for an answer, a `Duration`, crosses as the duration of UniFFI, which is a `TimeInterval` in Swift | UniFFI 0.32.2 refuses `usize`, `i128`, a tuple, `impl Iterator`, and `Option<&[u8]>` at compile time (§3.7). A record holds owned values. Rust lets no crate declare a method on a type of another crate. The Swift generator of UniFFI gives a duration the type `TimeInterval` (`uniffi_bindgen` 0.32.2, `DurationHelper.swift`) | §3.7 for the refusals, and the source of `uniffi_bindgen` 0.32.2, read on 2026-11-22, for the duration. The tests of `crates/iris-ffi/src/request.rs` read the URL as text and the wait as a `Duration` from Rust, and make the `Answer` of `iris-client` from the record of a head (§11). The Swift tests read the URL as a `String` and the wait as 30, and hand a head over as a record (§11) |
 | The body of an answer crosses as `Option<Vec<u8>>`, copied | `&[u8]` crosses only in argument position, and not inside an `Option` (§3.7). The byte limit of a call bounds its body. A call that passed 200 KiB as `Vec<u8>` took 103 to 143 µs on macOS (§3.5). The check of a VOD playlist took 4 ms for a body of 1 MiB, 29 ms for 16 MiB, and 114 ms for 63 MiB at the most. A body handed back out took up to 2 ms, 22 ms, and 77 ms (§11) | §3.5, a dated observation. The tests of `crates/iris-ffi/src/origin.rs` hand the check a body and no body, and the Swift tests hand it `Data` and `nil` (§11). The cost for the body of a camera list is **unverified** |
 | The binding exports the check of a call, never its validator. Each enum it exports is exhaustive. An enum of `iris-client` marked `#[non_exhaustive]` crosses through an enum that the binding declares, converted by a `match` with an arm for any later variant. The method of a request is such an enum, with no variant to fall back to. It crosses as the name a request line gives it, which the `Display` of `Method` writes | The check of the camera list runs its validator after its other rules (`crates/iris-client/src/api/answer.rs`). UniFFI lowers a non-exhaustive enum with an arm that panics: "Unexpected variant in non-exhaustive enum" (`uniffi_macros` 0.32.2, `enum_.rs` and `error.rs`). Under the `panic = "abort"` of the release profile, a panic ends the process (§3.5) | The source of `uniffi_macros` 0.32.2, read on 2026-11-22. A test of `crates/iris-ffi/src/request.rs` reads the method as `GET` (§11). The tests of `crates/iris-ffi/src/error.rs` convert an `ApiError` by a `match` with an arm for any other variant. The Swift tests catch each variant of the refusal with its text (§11) |
-| No name the binding exports collides with a type of Foundation, SwiftUI, AVFoundation, or the Objective-C runtime. A name that would collide is changed in the binding. The method of a request crosses as a string (the row above), so the binding exports no type named `Method` | §3.7: an exported `Method` is ambiguous beside Foundation | §3.7 for `Method`. A Swift test names every exported type in a file that imports Foundation (§11). The app's views import SwiftUI beside the binding and compile (§11). Beside AVFoundation the names are **unverified**: no Swift of the tree imports it |
+| No name the binding exports collides with a type of Foundation, SwiftUI, AVFoundation, or the Objective-C runtime. A name that would collide is changed in the binding. The method of a request crosses as a string (the row above), so the binding exports no type named `Method` | §3.7: an exported `Method` is ambiguous beside Foundation | §3.7 for `Method`. A Swift test names every exported type in a file that imports Foundation (§11). The app's views import SwiftUI beside the binding and compile (§11). Three files of the package import AVFoundation beside the binding and compile: `PictureSink.swift`, `SoundSink.swift`, and `PlaylistLoader.swift` |
 | The binding parses an origin under `PlainHttp::PrivateAddresses` and exports no policy | The plain-HTTP row above is the policy of the app | The tests of `crates/iris-ffi/src/origin.rs` (§11) |
 | The bearer stays in Swift: the transport sets `Authorization`, and no function of the binding takes the bearer | The bearer row above; `iris-client` does no input or output (§5) | No function of `iris-ffi` takes a bearer (`crates/iris-ffi/src/origin.rs`). A test of the Swift transport reads `Authorization: Bearer` with the token at a fixture (§11) |
 | The bearer is a generic password in the data protection keychain (`kSecUseDataProtectionKeychain`), on macOS as on iOS. Its service is `irisd API bearer` and its account is the URL of the origin, so a bearer belongs to its origin. Its data is readable only while the device is unlocked, and it moves to no other device (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, not synchronizable). The app declares the keychain access group `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)` in its entitlements, so that its signed macOS build carries the application identifier that keychain asks for. The logic of the store is tested over an injected layer of the four `SecItem` calls | `SecItem.h` of the macOS 27.0 SDK: `kSecUseDataProtectionKeychain` lets `kSecAttrAccessGroup` and `kSecAttrAccessible` apply on macOS. By the same header, the access groups of an application come from its `application-identifier` and `keychain-access-groups` entitlements. Every build is signed with a team (the signing row below). An ad hoc signed program and a `swift test` binary are refused (§3.7) | §3.7 for the refusals, which a test of the store repeats in the test binary. The tests of `KeychainTests.swift` read each query over a fake layer (§11). A save in the signed app ran on an iPhone and on a Mac (§11). The read at a later launch is **unverified** there |
@@ -1374,17 +1923,17 @@ A coded export was kept as a file and reported as written.
 | The transport-security exceptions also name `127.0.0.0/8` and `::1`, the loopback that the policy of `iris-client` admits | The plain-HTTP row above admits the loopback. Apple's `NSExceptionDomains` reference says that from iOS 17, iPadOS 17, and macOS 14 a domain can be "an IPv4 address", "an IPv6 address", or "a classless inter-domain routing (CIDR) range" | The plist of the built app holds both keys (§11). A load under them is **unverified** in an app. With the exceptions naming every host the policy admits, a block by transport security has no host left to arise for |
 | The Swift tree is `apple/`. It holds the XcodeGen description `project.yml` and its settings file `Iris.xcconfig`. `Iris/` holds the sources of the app, `Info.plist`, and `Iris.entitlements`. The package `IrisKit/` holds the binary target and the generated Swift under `Generated/`, the hand-written Swift, and their tests. Git ignores `Generated/`, the Xcode project, the build directories and user data of SwiftPM and Xcode, and the signing file | The Swift tree sits outside `crates/`, by the row above that places it; §6; rule 9 | The tree holds each of these, and `just apple-check` builds the app from them (§11). After that step, `git status` lists none of the files this row says git ignores |
 | Every build of the app is signed, by automatic signing with the team of the builder's Apple Development identity, for macOS as for iOS. The team and the bundle identifier live in `apple/Signing.local.xcconfig`, which git ignores and the tracked settings file includes with `#include?`. A subcommand of `iris-tools` writes that file when it is absent. It reads the team from the certificate of the identity, the organizational unit of its subject, and never prints it. The bundle identifier is a fixed prefix with a random suffix. It names no one, though free provisioning registers it with Apple. The subcommand stops when the identities name more than one team, and the build steps stop when the file is absent | Rule 9. An app built without the file has no bundle identifier (§3.7). The data protection keychain (the keychain row above) and Local Network privacy both follow the signature: TN3179 says "sign it with an Apple-issued code-signing identity". On 2026-11-22 each Apple Development certificate on the test machine had an organizational unit in its subject | §3.7 and the certificates read on 2026-11-22. `iris-tools apple signing` is the subcommand: its tests give it the subjects of certificates and read what it writes and prints, and §11 records a run. §11 records the signed builds |
-| One build step builds the binding alone for the five targets, at the deployment targets, in a target directory keyed by them. It stops when `cargo tree` shows a networking, TLS, or C crate. It generates the Swift with the generator of UniFFI built from `iris-ffi`, and so at the UniFFI release of the library, from the macOS arm64 archive of the same build. It writes the XCFramework and the Swift under `apple/IrisKit/Generated/`, which git ignores. A stale pair stops at its first call with "UniFFI API checksum mismatch", and every Swift check makes a call | §3.5: the stale build, and the finding on deployment targets. The step is a subcommand of `iris-tools`, by the row above that places the Swift tree | §3.5 and §3.7 for the findings. The step is `iris-tools apple ffi`. Its tests run it as a process with a script in place of cargo, `lipo`, and `xcodebuild`, and §11 records a run of it on a Mac. The Swift package compiles against what it writes and its tests call it (§11) |
-| Swift is checked on a Mac by `swift test` of the package. Its tests cover the round trip through the binding and the logic of the app, with the Keychain behind its fake layer. The app is checked as built and signed: one step builds it for macOS, the iOS simulator, and an iOS device. Another installs it with `xcrun devicectl` on the one paired physical iPhone and launches it, where the builder tests it. `devicectl` lists simulators too, so the physical one is chosen by `hardwareProperties.reality`. No test is hosted in the app, and no program runs in the simulator | §3.7: `xcodebuild test` does not start, and a test binary is refused the data protection keychain. A build is for the builder's devices (§6). On 2026-11-22 the JSON that `xcrun devicectl list devices` wrote on the test machine gave each device a `hardwareProperties.reality` of `physical` or `simulated` | §3.7 and the listing of 2026-11-22. `iris-tools apple check` runs the tests and the three builds (§11). `iris-tools apple device` built the app for a paired iPhone and installed it there, and launched it once the phone was unlocked (§11). The checks on a device are **unverified** until the builder runs them |
+| One build step builds the binding alone for the five targets, at the deployment targets, in a target directory keyed by them. It stops when `cargo tree`, asked for each of the five targets in one call, shows a networking, TLS, or C crate. It generates the Swift with the generator of UniFFI built from `iris-ffi`, and so at the UniFFI release of the library, from the macOS arm64 archive of the same build. It packages the XCFramework and the Swift under its target directory. It puts that package under `apple/IrisKit/Generated/`, which git ignores, only when it differs from the one there. So a binding that did not change keeps its files and their modification times, and the builds after it compile no Swift again. A stale pair stops at its first call with "UniFFI API checksum mismatch", and every Swift check makes a call | §3.5: the stale build, and the finding on deployment targets. The step is a subcommand of `iris-tools`, by the row above that places the Swift tree | §3.5 and §3.7 for the findings. The step is `iris-tools apple ffi`. Its tests run it as a process with a script in place of cargo, `lipo`, and `xcodebuild`, and §11 records a run of it on a Mac. The Swift package compiles against what it writes and its tests call it (§11) |
+| Swift is checked on a Mac by `swift test` of the package, and by the same tests in an iPhone simulator under `xcodebuild test`. Its tests cover the round trip through the binding and the logic of the app, with the Keychain behind its fake layer. The run in the simulator passes on its result bundle and its log, never on the exit status of `xcodebuild` alone. The app is checked as built and signed: one step builds it for macOS, the iOS simulator, and an iOS device. Another installs it with `xcrun devicectl` on the one paired physical iPhone and launches it, where the builder tests it. `devicectl` lists simulators too, so the physical one is chosen by `hardwareProperties.reality`. No test is hosted in the app, and no step runs the app in a simulator | §3.27: on Xcode 27.2 `xcodebuild test` starts the tests of the package in a simulator, where it did not on the systems of §3.7. A run that lost its test process ended with success after a part of its tests. §3.7: a test binary is refused the data protection keychain. A build is for the builder's devices (§6). On 2026-11-22 the JSON that `xcrun devicectl list devices` wrote on the test machine gave each device a `hardwareProperties.reality` of `physical` or `simulated` | §3.7, §3.27, and the listing of 2026-11-22. `iris-tools apple check` runs the tests on macOS and in a simulator, and the three builds (§11). `iris-tools apple device` built the app for a paired iPhone and installed it there, and launched it once the phone was unlocked (§11). The checks on a device are **unverified** until the builder runs them |
 | The live check is a macOS suite of the package. It reads `IRISD_API` and `IRISD_TOKEN` from the environment of the shell that runs it, as the Linux viewer takes `IRISD_TOKEN`. `IRIS_LIVE=1` enables it, and nothing prints either value | Rule 2 | The suite is `LiveDaemon` of the package, and `iris-tools apple live` runs it. §11 records its tests and a run against the test daemon |
 | The build tool hands the origin of a daemon and its bearer to the app as a file of JSON, `handoff.json`, in the Application Support of the app. The app takes the file at launch, removes it, saves the bearer in the Keychain for the origin, and connects as with typed values. A phone app takes one when it comes to the front too. The Mac app watches the directory and takes a file when it arrives. On iOS the file is in the container of the app, where `devicectl` copies it. On macOS the app has no container, so the file is in the directory of Application Support named by the bundle identifier. Without a handoff, coming to the front connects nothing | No one types an origin or a bearer after a build. A file in the container is read by the app alone, and the bearer is no argument of a command. An alert of the system sends the app to the back and to the front while an attempt waits behind it, so a connection made on each return would end that attempt | On 2026-11-22 `xcrun devicectl device copy to` with `--domain-type appDataContainer` wrote a file under `Library/Application Support/` of the app on an iPhone, and `devicectl device info files` listed it there. On the same date a signed Mac app that was open did not take a file left for it. It took none when it was opened again, and none when it came back to the front from behind another app. SwiftUI's scene phase reported neither, so the Mac app watches the directory. The tests of the package cover the file, the watch, and what the connection does with a handoff (§11). `iris-tools apple device` and `iris-tools apple mac` write the file, and §11 records a run of each: the app on an iPhone and the app on a Mac each took its file and listed the cameras |
 | A live session in Swift is a `URLSessionWebSocketTask` with the bearer in `Authorization` on its request. Its limit of a message is set to `LIVE_MESSAGE_BYTES`. A delegate answers each redirect with no request. A session ends as oversized on `NSPOSIXErrorDomain` 40 and on a close of 1009, and as refused with the status on `NSURLErrorDomain` -1011 with an HTTP response. It ends as closed on another close and on a connection that drops, and as failed on a text message and on any other error | §5 names the two parts of the policy that a transport applies to a live session. The task admits 1 MiB unless told otherwise, and it follows a redirect unless a delegate refuses it (§3.8). `iris_client::live::Reconnect` decides from these endings when a feed connects again | §3.8 for each signal, on macOS. `LiveSockets` of `apple/IrisKit` is that transport for one session, and its tests read each ending from a WebSocket fixture on the loopback (§11). The probe of §3.9 ran it against the test daemon, in the signed app on a Mac and on an iPhone. Of the endings, that run met one alone: a session that failed with a connection abort once the app had been in the background. The others are **unverified** against a daemon |
-| A live session in which nothing arrives for `LIVE_SILENCE`, 10 seconds, has failed. The limit covers the answer to the handshake, the first message, and every wait for the next message. It is one constant of `iris_client::live`, which both viewers apply | No layer bounds a silent session, and the two viewers differ (§3.21). A session that is well is silent for a frame, or for one keyframe interval, 2 seconds on a test camera (§3.21). The limits of comparable software lie between 10 and 35 seconds, and the platform's default is 60 (§1, §2) | §3.21 measured the largest gap of a feed that is well: 472 ms over 120 seconds a feed from a Mac, 343 ms on the daemon's machine, against a limit of 10 seconds. The limit counts whole messages, so a message that takes longer than the limit to arrive ends its session (§3.21). A test starts the daemon over a camera whose keyframes are 12 seconds apart, and no session of it fails (§11). A camera whose run between two keyframes passes 600 frames is **unverified** (§10). |
+| A live session in which nothing arrives for `LIVE_SILENCE`, 10 seconds, has failed. The limit covers the answer to the handshake, the first message, and every wait for the next message. It is one constant of `iris_client::live`, which both viewers apply | No layer bounds a silent session, and the two viewers differ (§3.21). A session that is well is silent for a frame, or for one keyframe interval, 2 seconds on a test camera (§3.21). The limits of comparable software lie between 10 and 35 seconds, and the platform's default is 60 (§1, §2) | §3.21 measured the largest gap of a feed that is well, 472 ms, against a limit of 10 seconds, and records that the limit counts whole messages. A test starts the daemon over a camera whose keyframes are 12 seconds apart, and no session of it fails (§11). A camera whose run between two keyframes passes 600 frames is **unverified** (§10). |
 | A silent session ends as failed, with a text that says how long nothing arrived. No end is added to `SessionEnd` | The policy connects again 2 seconds after a failed session. The Apple viewer shows a failed session with its text and says that it is trying again. The Linux viewer shows the text on the tile and writes it to its log (§3.22) | The tests of §11 hold that a silent session is a failed one to the policy in each transport, with its text. **unverified** on a screen |
 | The Linux viewer's transport bounds the connection with its handshake, and each wait for a message, by the limit | No layer bounds a silent session, and the transport sets no timeout (§3.21) | Five tests of `crates/iris-transport/src/feed.rs` against loopback servers with a limit of 300 ms, and a mutation run with none missed (§11). A run against a daemon cannot show it, since a daemon that is well is never silent. **unverified** on a daemon that goes silent |
-| The Apple viewer keeps the limit itself: a receive races a clock of `LIVE_SILENCE`, and when the clock wins the socket cancels its task and ends the session as failed. It does not lean on the platform's request timeout | The platform's request timeout is documented in general and not for a WebSocket task, and a cancel ends a waiting receive (§3.21) | §3.21 measured that the platform's request timeout does not end a silent session and that a cancel ends a waiting receive at once. Twelve tests of `LiveSocketTests.swift` against the fixtures with a limit of 300 ms (§11). `just apple-live` passed against the test daemon with the limit in force. **unverified** on an iPhone |
-| The ring gives a session its fast-start cache only while the newest frame of the cache is at most `RECENT_AGE`, 5 seconds, old. A stale cache is withheld, not cleared, and the rule changes no part of the protocol | A stream that is well publishes a frame many times a second (§3.21 measured gaps of 472 ms at most), and a viewer comes back 12 seconds after a stall begins. Five seconds lies between them. A camera slower than one frame in 5 seconds waits for a sync frame | §3.22 records the run that failed without the rule and passed with it, and seven tests of `crates/iris-ingest/src/live.rs` (§11) hand the ring its instants. **unverified** for a camera slower than one frame in 5 seconds |
-| The Linux tile says why its feed failed: `FeedEvent` has `Failed { reason, retry_in }` and is not `Copy`, and the feed sends it before the restart for a session that an error ended, a refused handshake among them. It sends nothing for a session the daemon closed. A later session's first fragment announces `Live`, and the tile shows the reason until then | A feed that sends a restart alone leaves the tile with its last picture under its usual label. The text of a failure leaves out a source that its text already ends with, so a refused connection reads its cause once | §3.22 records nine tests of `crates/iris-transport/src/feed.rs` and four more that hold the event (§11). The label of the tile was written on a Mac, where `iris-gui` does not build, and on Linux clippy was clean and its 94 tests passed. **unverified** on a screen |
+| The Apple viewer keeps the limit itself: one watchdog of a session sleeps until the wait of the receive that is open has lasted `LIVE_SILENCE`. It then ends the session as failed and cancels its task. It does not lean on the platform's request timeout | The platform's request timeout is documented in general and not for a WebSocket task, and a cancel ends a waiting receive (§3.21) | §3.21 measured that the platform's request timeout does not end a silent session and that a cancel ends a waiting receive at once. Fifteen tests of `LiveSocketTests.swift` against the fixtures hold the limit (§11). `just apple-live` passed against the test daemon with the limit in force. **unverified** on an iPhone |
+| The ring gives a session its fast-start cache only while the newest frame of the cache is at most `RECENT_AGE`, 5 seconds, old. A stale cache is withheld, not cleared, and the rule changes no part of the protocol | A stream that is well publishes a frame many times a second (§3.21 measured gaps of 472 ms at most), and a viewer comes back 12 seconds after a stall begins. Five seconds lies between them. A camera slower than one frame in 5 seconds waits for a sync frame | §3.22 records the run that failed without the rule and passed with it, and the tests of `crates/iris-ingest/src/live.rs` (§11) hand the ring its instants. **unverified** for a camera slower than one frame in 5 seconds |
+| The Linux tile says why its feed failed: `FeedEvent` has `Failed { reason, retry_in }` and is not `Copy`, and the feed sends it before the restart for a session that an error ended, a refused handshake among them. It sends nothing for a session the daemon closed. A later session's first fragment announces `Live`, and the tile shows the reason until then | A feed that sends a restart alone leaves the tile with its last picture under its usual label. The text of a failure leaves out a source that its text already ends with, so a refused connection reads its cause once | The tests of `crates/iris-transport/src/feed.rs` hold the event and its text, and a test of `crates/iris-gui/src/tile.rs` holds the label (§11). **unverified** on a screen |
 | Every request of a viewer asks for no content coding, with `Accept-Encoding: identity`: both transports and the export downloader | RFC 9110 §12.5.3 holds that with no field any coding is acceptable, and with this one a server SHOULD send none. Neither viewer means to decode one, and the length an answer declares is then that of its body (§3.23) | A test of each transport and of the downloader reads the header on a request, and the Linux one on a request with a body too (§11). Whether a proxy before a daemon honours the header is **unverified** |
 | The Apple viewer refuses an answer that carries a content coding other than `identity`. A value fails its call with `URLError(.cannotDecodeContentData)`. The message of a refusal is dropped, and the refusal stands with its status. An export fails its download, after the check of its head. The Linux viewer's transport has the same rule. A value fails its call with `ClientError::Coded`, the message of a refusal is dropped, and an export fails after the check of its head, before its temporary file is created | The platform decodes a coding that was not asked for and reports the decoded length (§3.23), so the count that guards a body cut short does not compare what the answer declared | Tests of the transport and of the downloader run over the fixture, and each rule was broken by hand (§11). The tests of the Linux viewer's transport hold the same over its fixture, and its check against the test daemon passed under the rule (§11) |
 
@@ -1393,10 +1942,10 @@ A coded export was kept as a file and reported as written.
 The Linux viewer is a binary crate, so nothing can depend on its code. The rules a viewer applies
 are therefore in the library crate `iris-client` (`crates/iris-client`). The Linux viewer's
 transport is the crate `iris-transport` (`crates/iris-transport`), which depends on `iris-client`.
-The Linux viewer uses every part below but the decoder configuration and the live decoder. Those two
-serve a viewer that decodes the feed itself, which is the design of §4 for the Apple viewer.
-A rule kept in one crate cannot come to differ between the Linux viewer and the Apple
-viewer.
+The Linux viewer uses every part below but three: the check of a downloaded export, the decoder
+configuration, and the live decoder. The last two serve a viewer that decodes the feed itself,
+which is the design of §4 for the Apple viewer. A rule kept in one crate cannot come to differ
+between the Linux viewer and the Apple viewer.
 
 | Part | Where | What it gives a viewer | In the Linux viewer |
 |---|---|---|---|
@@ -1407,6 +1956,7 @@ viewer.
 | The media time of a live fragment | `iris_client::live::media_time` | The sound placement takes a feed's media time from the `prft` box, in 90 kHz ticks | read from each payload on its way into the demuxer (`crates/iris-gui/src/sound.rs`) |
 | The timeline model | `iris_client::timeline_model` | One mapping between wall time and a player's position, and the geometry of a bar. A position is a `PlaylistOffset`, not a toolkit's clock time | drawn by the timeline widget, which keeps its drawing and its labels |
 | The playback selection | `iris_client::playback` | The playlist bodies of one fetch, each under the name a player requests, with the thumbnail times, the range of an export from its two marks, and the export name. A resource loader can answer from them | served by the viewer's loopback endpoint |
+| The forms that add a camera | `iris_client::forms` (`crates/iris-client/src/forms.rs`) | What a form trims and what must be filled, the checks of the id and of the two stream URLs, the streams to record, and the event sources. The host that a lookup asks, the port that follows the scheme, and the label of a found device (§3.16) | used as they are (`crates/iris-gui/src/main.rs`) |
 | The check of a downloaded export | `iris_client::export_file` | Whether a file is the whole export of a picture, from its init segment and the scan of `iris-mp4` | not used. Its transport reports a chunked body that ends before its last chunk as a failed read. It keeps the destination as it was and leaves no temporary file (the tests of `crates/iris-transport/src/export.rs`, over a fixture on the loopback). On 2026-12-07 `crates/irisd/tests/viewer.rs` downloaded an export of two seconds through `Client::export` and passed it through `iris_client::export_file::check` against the daemon's own answers (§11). A body that the HTTP stack of the daemon cuts short, for this transport (§10 lists an export that the daemon itself cuts short), and an export over TLS stay **unverified** (§10) |
 | Sound placement | `iris_client::sound_clock` | The rule of `13-audio.md` §10.4, as the offsets a viewer sets | set on the GStreamer pads after the demuxers |
 | The live protocol, reconnect policy, and byte budget | `iris_client::live`: `protocol.rs`, `reconnect.rs`, and `budget.rs` under `crates/iris-client/src/live/` | The framing of a message, when a feed connects again, the limit of silence (`LIVE_SILENCE` in `reconnect.rs`), the bound on live bytes, and the `LiveSink` trait that a feed pushes into | its source element implements `LiveSink` |
@@ -1429,7 +1979,8 @@ answer checks), and `export_file` (the check of a downloaded export). The target
 runs the readers of `iris-mp4`. The tests of
 `iris-client` and of `iris-transport` need no toolkit, and they pass on Linux and on a Mac (§11).
 The Linux viewer's tests need the GTK 4 and GStreamer development libraries, and its display checks
-need a display (`just display-test`). The checks of a Swift tree would need a Mac with Xcode.
+need a display (`just display-test`). The checks of the Swift tree need a Mac with Xcode
+(`just apple-check`).
 
 The Rust tests cannot check the policy that a Swift transport must apply itself. That policy has
 five parts. It refuses redirects. It caps a body as it streams. It applies the read idle timeout. It
@@ -1472,8 +2023,9 @@ tiles or more on an iPhone and the return from the background. §3.10 and §11 r
 playback that showed its place within 0.7 s, when it may land half a second from the touch.
 They record a position of the player that maps to the wall time of the recording. The time
 from the clock of a camera to the glass of an iPhone is measured (§3.18), and from the lens it
-is **unverified** (§10). A person saw the live pictures and heard
-the live sound on an iPhone and on a Mac (§11). No person has looked at a recording in the app.
+is **unverified** (§10). The live pictures were seen and the live sound was heard on an iPhone
+and on a Mac (§11). A recording was seen in still pictures of its screen (§3.14, §3.17, §3.24),
+and its sound was not heard (§10).
 
 A refusal says what to do. A Local Network denial, a block by transport security, and a
 daemon that does not answer must be told apart. §3.4 shows that the first carries the code
@@ -1561,20 +2113,65 @@ those documents records the answer, and each is **unverified** on iOS:
 - `13-audio.md` §9.1: an export with two tracks opens in AVFoundation, which takes the 33 ms of §3.2
   off the start of the sound.
 
+### 9.6 A preference domain for each test exhausts the preferences daemon (2026-12-11)
+
+The tests of the connection and of the store of layouts gave each test the defaults of a
+suite named `irisd-test-` and a UUID. Each such suite is a preference domain. On 2026-12-11,
+on the test Mac, that cost this:
+
+- One run of `swift test` left 146 preference files, named after the suites, in the
+  preferences folder of the account that ran it. Each held the origin that a test
+  remembered. Each test removed its domain as it ended, and the file stayed. Earlier runs
+  had left 1,447.
+- While a run lasted, the preferences daemon of that account, `cfprefsd`, held one open
+  directory descriptor for each domain. It held 147 during one run, and 2 some seconds after
+  it.
+- Several runs at one time took the daemon to 509 descriptors. There it logged "Couldn't
+  open … due to Too many open files" and "rejecting write … because Path not accessible".
+  From then it created no preference file for a domain that had none, for every app of that
+  account. It did not recover in eight hours, and it did once it was restarted. In that
+  state the Mac app of this tree could not remember its origin.
+
+So a test makes no preference domain and leaves no file outside the temporary directory,
+with the one exception below. `Connection` and `DefaultsLayoutStore` reach what they keep
+through the protocol `KeptValues` (`apple/IrisKit/Sources/IrisKit/KeptValues.swift`), which
+`UserDefaults` satisfies. The app hands them its standard defaults, and nothing of the app
+changes. The tests hand them `MemoryValues`, a store over a dictionary
+(`apple/IrisKit/Tests/IrisKitTests/MemoryValues.swift`).
+
+The exception reads and writes `UserDefaults`, since the app keeps its values there:
+`theDefaultsKeepTheRulesOfKeptValues` of `KeptValuesTests.swift`. It uses the fixed suite
+name `irisd-test`, writes under a key that holds a UUID, and removes its key. So every run
+uses one domain, for which the daemon holds one descriptor and the folder one file. The
+test holds `UserDefaults` to the rules that a second test holds `MemoryValues` to. A text
+reads back as that text, and data as that data. A value that is no data gives no data, and
+a value set to nil is not kept.
+
+`just standards` holds the tree to this (`STANDARDS.md` §1). It refuses Swift code that names a
+preference suite by anything but that one literal. Other ways to make a preference domain,
+such as a persistent domain set by name, are left to review.
+
+On the same date and Mac, a run before the change left 146 files, and the daemon held up
+to 148 directory descriptors during it. Three runs after the change, one after another,
+each left the one file of the fixed suite, which held no value. The daemon held 5, 5, and 6
+directory descriptors at most during them, and 3 with no run. With the store in memory
+made to give a text as data, by hand, the test of its rules failed.
+
 ## 10. Unverified
 
-- On an iOS device: whether decode is in hardware, the number of decoders a device grants
-  beyond the sixteen of §3.9, and the Local Network prompt. Of playback there, §3.10 has the
-  counts of a player and no word of a person.
-- Display on either platform, beyond two records of §11 for an iPhone and a Mac. One is the
-  frame counts of the grid and the focus. The other is the word of a person that the
-  pictures play. No test draws a view. No record says that a caption, a refusal, or the wait
-  on the local network was shown.
+- On an iOS device: whether decode is in hardware, and the Local Network prompt. One decoder
+  for each visible tile, and the number of streams at which a device fails, beyond the
+  sixteen that §3.9 drew at once on a Mac and on an iPhone (§4). Of playback there, §3.10
+  has the counts of a player, and nothing seen or heard.
+- Display on either platform, beyond the records of §3.9, §3.14, §3.17, §3.24, and §3.25,
+  and two records of §11 for an iPhone and a Mac. One is the frame counts of the grid and
+  the focus. The other is that the pictures were seen to play. No test draws a view. No
+  record says that a caption of a live view, a refusal of the connection, or the wait on the
+  local network was shown.
 - That no playback, add form, or search of the app outlives a sign-out. Each keeps the bearer
   it was made with. The grid owns the playback and closes it when the connection leaves the
-  camera list (`LiveGrid`). The form and the search live in sheets of the camera view; a
-  review of 2026-12-07 read that and ruled it no defect. No test holds the lifetime of those
-  views.
+  camera list (`LiveGrid`). The form and the search live in sheets of the camera view, which
+  was read and not run. No test holds the lifetime of those views.
 - The time from the lens of a camera to the screen in a live view (§6). §3.18 measures it
   from the clock that a camera draws to the glass of an iPhone. It does not measure the
   camera before that clock, or the glass of a Mac. No program of the tree measures any of
@@ -1582,49 +2179,93 @@ those documents records the answer, and each is **unverified** on iOS:
 - What a person sees of the lateness after each keyframe in a tile of the grid (§3.18). A
   tile shows frames as they arrive, and nobody has looked for a stutter every two seconds.
 - A tile past the cap of sixteen in the app. The runs of §11 held fewer tiles.
-- How far the sound of a view is from its picture (§4). A person heard the sound of a camera
-  in the app on an iPhone and on a Mac (§11). No one measured it against the picture.
-- The audio session of an iPhone (`DeviceAudio`, §11), beyond a sound that a person heard
-  there. No test takes it or gives it back, and no record says what the ring switch does to
-  the sound, or that the sound of another app goes on once it is given back.
+- The sound of a tile of the grid, and of a view of a group (§11). None was heard on a
+  device. So nothing is recorded of several sounds at once, or of how far the sound of a
+  tile is from its picture. Nothing is recorded of the picture as its hold begins, where it
+  stands still half a second, once. A tile whose sound has played stays half a second
+  behind for as long as it lives, with the sound on or off. That is known and accepted, and
+  nobody has looked at it.
+- Four main streams at once in the view of a group (§4, §11). No device has shown them, so
+  nothing says that an iPhone or a Mac decodes four streams of 3840×2160 together, or what
+  it drops.
+- The order of the tiles, the groups, the sheet that arranges them, the view of a group, and
+  the button of a sound, on a device (§11). A simulator showed them by touch (§3.24), and a
+  Mac drew them without a click (§3.25). That leaves a device, a click, a hover, and a drag
+  on a Mac, and VoiceOver. It leaves a tile that keeps its picture through a move, which no
+  run read. A sound that waits or fails as its button shows it is **unverified**: the runs
+  saw sounds off and playing. No test draws these views.
+- A refresh on a device (§4, §11). The rules have their tests over scripted sessions. §3.24
+  saw the grid stay through a refresh by touch on a simulator, and §3.26 measured in the Mac
+  app that no session ended or opened. That leaves unseen the mark of a refresh under way.
+  It leaves a refresh whose list differs, which makes the grid again: that the tiles of
+  that grid play, and that it shows the sounds that were on and the open group. It leaves
+  the sheet that adds a camera, which closes once the camera is added.
+- How far the sound of a view is from its picture, live and recorded (§4). The sound of a
+  camera was heard in the app on an iPhone and on a Mac (§11). Nothing measured it against
+  the picture.
+- The audio session of an iPhone (`DeviceAudio`, §11), beyond a sound that was heard there.
+  No test takes it or gives it back, and no record says what the ring switch does to the
+  sound, or that the sound of another app goes on once it is given back.
 - What the system does to the player of a recording when a person closes its floating
   picture while the app is in the background. The grid pauses such playback (§11), and no
   run on a device closed one.
-- The single window of the app on a Mac, on a screen: that no second window opens, and
-  that the app quits when its window closes (§11). The app was built with the scene and
-  not opened.
-- What a Mac does to the live views when its window is hidden or minimised. The app
-  passes no scene phase to the grid there, so they play on.
+- The single window of the app on a Mac under a click or a key. §3.26 held one window
+  through each launch, no menu item that opens a window or a tab, and an app that ends as
+  its window closes. That run made no click and pressed no key.
+- A Mac app that is not seen, beyond the runs of §3.26 (§4, §11). They measured the stop and
+  the start of the live views and a first appearance of the window, and none of it was seen
+  on a screen. They leave a change of Space under the rule, an occlusion that lasts under a
+  second, and a window that a click restores. They leave a window that is partly covered,
+  and one covered by a window of the app. They leave display sleep, the lock of the screen,
+  full screen, and a second display. They leave an app that is active, or whose window is
+  the key window, and how long after a seen window is covered the arrival falls. Whether
+  the system slows a floating picture that plays while the app is otherwise not seen is not
+  known, nor whether that picture is a window of the app. That the fall is App Nap is an
+  inference.
+- The playback screen at the size of a phone, beyond the runs of §3.24 (§4, §11). They were
+  on a simulator, and no finger touched an area of 44 points on a device. They adjusted
+  no timeline: a step by VoiceOver, what VoiceOver says of a thumbnail, and a thumbnail
+  without a time are not seen. At the largest size of text for accessibility the row of the
+  window grows as a window opens, and the rows of a column that scrolls show over the bar.
+  No run read an event whose words are more than one word in the row of the event.
+- A recording that the scene paused and plays again, and a window of recordings that is
+  held, on a device (§4, §11). The rules have their tests over a player that records what it
+  is told. §3.24 saw a recording play again by touch on a simulator. No touch there produced
+  a held window, since the window arrived before the app reached the background. §3.26
+  measured both in the Mac app, where nothing showed what the window drew as it played.
+  Three things of a device are not known. One is whether the player of an iPhone still
+  plays at the moment the grid is told of the background: a player that the system paused
+  first is found paused, and stays paused. Another is a play or a pause given by the
+  controls of a floating picture, which reaches the player and not the model. The last is
+  where a player that played again stands, and whether its sound comes back with its
+  picture.
 - What a Mac counts as dropped in a held picture of a main stream (§11). It counted four to
   five frames in a hundred, at a hold of half a second and at holds of 0.8 and 1.1 s. Each
   frame was enqueued before its time, 33 ms after the one before. An iPhone dropped none of
   a timed main stream in 25 s (§3.9).
 - The held picture of the focused view on a device: how even it is on the glass, how late
-  it is, and whether its delay is the same after an hour. A run of an hour on the Mac was
-  stopped after three minutes, and the iPhone was locked.
+  it is, and whether its delay is the same after an hour. No run on a Mac measured it past
+  three minutes, and none measured it on an iPhone.
 - That the picture of a tile with sound is the input that its pairing places (§11). The
   tests show the pairing of two inputs made together, and the sound of a tile under the
   clock of its picture. No test decodes a picture through a tile.
-- The report of a lost decoder in the `enqueue` results of a receiver (§1). The run of §3.9
-  that put the app in the background met none, and a program cannot make that answer by hand
-  on the test Mac (§3.9), so no test of the tree holds it.
-- That a person sees no fast run when a session opens (§4).
+- The report of a lost decoder in the `enqueue` results of a receiver (§1), and the recovery
+  from one by a flush of the receiver and a fresh session (§4). The run of §3.9 that put the
+  app in the background met none. A program cannot make that answer by hand on the test Mac
+  (§3.9), so no test of the tree holds it.
+- That no fast run is seen when a session opens (§4).
 - A view that decodes and hides the frames a session opens with, and shows the picture from the
   first frame that arrives no faster than it was recorded (§4).
-- Recovery from a lost decoder by a flush of the receiver and a fresh session (§4).
-- One decoder per visible tile in the views of an app, and the number of streams at which a
-  device fails (§4). §3.9 drew 16 streams at once on a Mac and on an iPhone, and neither failed.
 - What a renderer does with the bytes of a sample once it is enqueued. §3.9 made each sample
   buffer over a block buffer that points into the message, by one route of §1. The other routes
-  of §1 were not tried.
+  of §1 were not run.
 - That `&[u8]` crosses from Swift into Rust without a copy, beyond the dated observation of §3.5
   (§4).
-- Sound against picture, live and recorded, as heard.
 - The route that the header of the synchronizer names for a renderer: its
   `sampleBufferReceiver()` and the synchronizer's `addReceiver(_:)`, which neither SDK's Swift
   interface declares (§1). §3.9 used `sampleBufferReceiver(adding:)` for both renderers.
-- A measure of how evenly a tile of the grid moves, which shows frames on arrival. §4 keeps
-  that way for a tile on the word of a person who watched it (§3.9).
+- A measure of how evenly a tile of the grid moves, which shows frames on arrival (§4). §3.9
+  records such tiles seen to move, and no measure.
 - Whether AVPlayer presents every sample of a recording on an iPhone, and through the loader
   of the tree on either platform (§3.2 counted them on a Mac; §3.10 did not).
 - What a player item reports when the daemon stops or refuses during playback (§3.10).
@@ -1641,9 +2282,13 @@ those documents records the answer, and each is **unverified** on iOS:
 - A cut that removes only the sound after the last fragment of the picture of an export, two
   seconds at most. The check of §3.11 passes such a file.
 - `mediastreamvalidator` on any playlist; the tool was not on the test machine.
-- `xcodebuild test` on a simulator, which did not start for iOS 26 (§3.5) or for iOS 27.0 (§3.7).
-- What the app does on an iOS device beyond a handoff, the grid, and the focus (§11): a typed
-  origin and bearer, a refusal, and a launch that reads the bearer back from the Keychain.
+- The tests of the package on an iOS device. They run on macOS and in an iPhone simulator
+  (§3.27).
+- Why `xcodebuild` drops its connection to a test process when two tests report under one
+  identifier, and whether a run that lost its process always says so in its output (§3.27).
+- What the app does on an iOS device beyond the runs of §3.9 to §3.14, §3.17, §3.18, and
+  §11. No run there typed an origin and a bearer, met a refusal of the connection, or read
+  the bearer back from the Keychain at a later launch.
 - What an iPhone asks of the person before a first launch of the app, beyond being unlocked.
   The install of §11 ran on a phone that was paired and had Developer Mode on.
 - The two hazards behind the separate package target of the generated Swift, beyond the dated
@@ -1654,11 +2299,10 @@ those documents records the answer, and each is **unverified** on iOS:
   of §3.9 ran sessions that were well against the test daemon, on a Mac and on an iPhone. A
   viewer's session that lags against a daemon, and what a tile shows for each ending on a screen,
   stay unverified. §11 records the endings that a test requires of a daemon.
-- The Swift transport in the app, beyond the request for the camera list and the live feeds
-  that it carried on an iPhone and on a Mac (§11). Its tests send to a fixture on the
-  loopback. The live check of §11 sent that request to a daemon and read a live feed of each
-  kind, from a test process on macOS. It downloaded an export of a minute through the export
-  model and its downloader.
+- The Swift transport in the app, beyond what the runs of §3.9 to §3.16 and of §11 sent
+  through it on a Mac and on an iPhone. Its tests send to a fixture on the loopback, and the
+  live check of §11 runs it against a daemon from a test process on macOS. A stream lookup,
+  an add, and a removal ran from a Mac alone (§3.16), and none from an iPhone.
 - A proxy before a daemon that sends a content coding against the request (§3.23). Both
   viewers refuse such an answer, and none was met.
 - A background `URLSession` that finishes a download after the app is suspended (§4). It
@@ -1670,8 +2314,6 @@ those documents records the answer, and each is **unverified** on iOS:
 - What either viewer shows at a daemon that admits no camera through its API, on a screen, and
   the same refusal through the Swift transport against a daemon. §11 records the test that
   requires the refusal, with the status 403, of a daemon through `iris-transport`.
-- A stream lookup, an add, or a removal sent from an iPhone. A Mac sent each to the test
-  daemon (§3.16).
 - The save panel and the window of Picture in Picture on a Mac, on a screen (§3.17). No
   test of the tree draws a view.
 - The events of a window past the oldest 100,000, which a viewer does not ask for (§4).
@@ -1705,7 +2347,8 @@ those documents records the answer, and each is **unverified** on iOS:
   the sizes, the number of parameter sets, the sample rate, and the channels (§11). What stays
   unverified is the contents of the parameter sets and of the `AudioSpecificConfig` beyond the
   dated run of 2026-11-15, whose command was not kept (§11).
-- A recording as seen and heard in AVPlayer: §3.10 played muted, and no person looked.
+- A recording as seen in motion and as heard. §3.10 played muted, and the runs by touch read
+  still pictures of the playback screen (§3.14, §3.17, §3.24).
 - `iris-transport` against a daemon beyond its check and its tests (§11): its lookup of a camera's
   streams, and its discovery, beyond the refusal of each by a daemon that admits no camera. The
   keeping of an event stays unverified for an event that the daemon itself received from a camera
@@ -1714,9 +2357,9 @@ those documents records the answer, and each is **unverified** on iOS:
   record of this document.
 - That tunnels and overlay networks number their peers from the ranges of RFC 1918 and RFC 6598
   (§4). For `100.64/10` that is the reason §4 gives for admitting the range to plain HTTP.
-- `iris-client` at work in the app, beyond an origin that it parsed, a camera list that it
-  checked, and live feeds that it decoded on an iPhone and on a Mac (§11). A refusal of the
-  library was not shown in the app.
+- `iris-client` at work in the app, beyond the parts that the runs of §3.9 to §3.16 and of
+  §11 ran there on a Mac and on an iPhone. Of the refusals of the library, those runs showed
+  a refused status alone (§3.16).
 - The clause text of ISO/IEC 14496-1, 14496-3, 14496-12, 14496-14, and 14496-15, none of which was
   read (`docs/standards/README.md`).
 - Against that text, how the fragment reader treats the flags of the boxes it reads, and the rule
@@ -1746,15 +2389,18 @@ those documents records the answer, and each is **unverified** on iOS:
 ## 11. What is built
 
 The Rust parts of §5 are built in `iris-mp4`, `iris-client`, and `iris-transport`. The Linux viewer
-uses all of them but the decoder configuration and the live decoder. The `README.md` of each crate
-states what the crate provides, its invariants, and how its tests run. The rustdoc of each item
-states its contract. This section records what that code was checked against beyond fixtures
-written with it: a daemon, a file that another program wrote, a tool, a clause, another crate's
-document, or a platform. A record gives its date, and its command where one was kept.
+uses all of them but the check of a downloaded export, the decoder configuration, and the live
+decoder. The `README.md` of each crate states what the crate provides, its invariants, and how its
+tests run. The rustdoc of each item states its contract. This section records what that code was
+checked against beyond fixtures written with it: a daemon, a file that another program wrote, a
+tool, a clause, another crate's document, or a platform. A record gives its date, and its command
+where one was kept.
 
-The first part of the Apple viewer is built in `iris-ffi`, in the Swift tree `apple/`, and in the
-`apple` subcommand of `iris-tools`. Its entries follow those of the Rust parts. `apple/README.md`
-states what the Swift tree holds and how it is built and checked.
+The Apple viewer is built in `iris-ffi`, in the Swift tree `apple/`, and in the `apple` subcommand
+of `iris-tools`. Its entries follow those of the Rust parts. `apple/README.md` states what the
+Swift tree holds and how it is built and checked. An entry names the file of the tests that hold
+its rules, and the date on which those rules were last broken by hand. On that date each rule was
+broken in turn, a test was seen to fail under the break, and the break was undone.
 
 - **Decoder configuration** (§4, §5), in `iris_mp4::decoder_config`
   (`crates/iris-mp4/src/decoder_config.rs`). No clause of ISO/IEC 14496 was read for its readers
@@ -1821,9 +2467,9 @@ states what the Swift tree holds and how it is built and checked.
   mutants of the file: 21 caught, 2 unviable, none missed.
 - **The playlist and fragment rules** (§4, §5), in `iris_client::vod`
   (`crates/iris-client/src/vod.rs`) and `iris_client::live::media_time`. The Linux viewer uses both.
-  The fuzz targets `vod_playlist` and `live_fragment` run them on arbitrary bytes. No record in this
-  document runs the rewrite or the multivariant playlist of `iris_client::vod` through AVPlayer, so
-  both are **unverified** there (§10). On 2026-11-22, on Linux, `just mutants` tested 35 mutants
+  The fuzz targets `vod_playlist` and `live_fragment` run them on arbitrary bytes. §3.10 played the
+  playlists that `iris_client::vod` rewrites, and the multivariant playlist that it builds, through
+  AVPlayer on a Mac and on an iPhone. On 2026-11-22, on Linux, `just mutants` tested 35 mutants
   of `crates/iris-client/src/vod.rs`: 33 caught, 2 unviable, none missed.
 - **The API origin** (§4, §5), in `iris_client::origin` (`crates/iris-client/src/origin.rs`). The
   tests of `PlainHttp::PrivateAddresses` take the first and the last address of each range from RFC
@@ -1832,8 +2478,9 @@ states what the Swift tree holds and how it is built and checked.
   (`crates/iris-client/src/api.rs` and the files under `crates/iris-client/src/api/`). Its tests
   check each request builder against the route table of `crates/iris-api/README.md`. The fuzz target
   `client_answers` runs `HttpRequest::body_to_read` and every answer check over any status, content
-  type, and body. No record in this document runs the builders and the checks against a daemon:
-  **unverified** there.
+  type, and body. Three entries below run the builders and the checks against a daemon: the check
+  of the Linux viewer's transport, the tests of `crates/irisd/tests/viewer.rs`, and the live check
+  of the Apple viewer. §10 lists the calls that no run sent to a daemon.
 - **The Linux viewer's transport** (§4, §5), the crate `iris-transport` (`crates/iris-transport`).
   Its tests run against fixture servers and loopback WebSockets in the same crate
   (`crates/iris-transport/src/fixture.rs`). The check of the transport against a daemon has its own
@@ -1843,9 +2490,8 @@ states what the Swift tree holds and how it is built and checked.
   - The platform's certificate verifier. The test
     `a_wss_session_refuses_a_server_the_platform_does_not_trust` connects to a `wss` server with a
     self-signed certificate. On Linux the verifier refuses it with `UnknownIssuer`, which the test
-    asserts on Linux alone. macOS refuses it with another reason. On 2026-11-21
-    `cargo test --locked -p iris-transport` passed on a Mac: 176 unit tests and 7 doctests. On the
-    same date `just check` passed on a Linux host, where the crate ran 178 unit tests.
+    asserts on Linux alone. macOS refuses it with another reason. On 2026-11-21 the tests of the
+    crate passed on a Mac and on a Linux host.
   - The trace that tungstenite writes. A feed's bearer travels in its WebSocket handshake.
     tungstenite writes the whole request at trace level, `Authorization` included, under the target
     `tungstenite::handshake::client`. `iris_transport::is_sensitive_log_target`
@@ -1859,63 +2505,34 @@ states what the Swift tree holds and how it is built and checked.
   - Mutation testing. On 2026-11-22, on Linux, `just mutants` ran over the three source files with
     the client, the export, and the feed loop: `client.rs`, `export.rs`, and `feed.rs` under
     `crates/iris-transport/src/`. It tested 109 mutants: 77 caught, 32 unviable, none missed.
-  - The content coding. `Client::send` of `crates/iris-transport/src/client.rs` adds
+  - The content coding (§3.23, §4). `Client::send` of `crates/iris-transport/src/client.rs` adds
     `Accept-Encoding: identity` to every request. `every_request_asks_for_no_content_coding`
-    reads it at a fixture on a request without a body and on one with a body. Written first, it
-    failed with no header on either. `an_answer_in_a_coding_not_asked_for_fails_the_call` held
-    what §3.23 saw of that transport, until the rule below. On 2026-12-08 the header was removed
-    by hand, and then left on requests with a body alone; the first test failed under each. On a
-    Mac `cargo test` passed with the 203 unit tests of `iris-transport`.
-  - The refusal of a coded answer. `coded` in `crates/iris-transport/src/client.rs` is true of
+    reads it at a fixture on a request without a body and on one with a body.
+  - The refusal of a coded answer (§4). `coded` in `crates/iris-transport/src/client.rs` is true of
     a head in which any `Content-Encoding` field's value, trimmed and in ASCII lower case, is
     not `identity`. A value that is not visible ASCII counts as a coding. `Client::fetch`, the
     one path of every call, fails a call whose body holds its value with `ClientError::Coded`,
     before a byte of the body is read. Its text is "the answer to {call} is in a content coding".
-    A coded refusal drops the daemon's message and stands with its status. `Client::export` in
-    `crates/iris-transport/src/export.rs` fails with the same error after the check of its head,
-    before its temporary file is created, so the destination is as it was.
-    Five tests of `src/client.rs` hold the rule of a call:
-    `an_answer_in_a_coding_not_asked_for_fails_the_call`,
-    `a_keyframe_in_a_coding_not_asked_for_fails_the_call`,
-    `a_playlist_in_a_coding_not_asked_for_fails_the_call`,
-    `a_refusal_in_a_coding_not_asked_for_keeps_its_status_without_its_message`, and
-    `an_answer_that_names_the_identity_coding_is_held`. The last sends the header `Identity`
-    with a capital. The test of the refusal sends status 403 and the daemon's plain message
-    under the header, and requires that no message is kept. Two tests of `src/export.rs` hold
-    the rule of an export: `an_export_in_a_coding_not_asked_for_fails_the_download` and
-    `a_coded_export_that_the_check_refuses_fails_with_the_refusal_of_the_check`. The first
-    requires that the destination keeps what it held and that no temporary stays. Six tests
-    hold `coded` on a header map: `an_answer_without_a_content_encoding_field_is_not_coded`,
-    `the_identity_coding_is_not_coded`, `the_gzip_coding_is_coded`, `an_empty_coding_is_coded`,
-    `identity_then_gzip_is_coded`, and `a_coding_outside_visible_ascii_is_coded`. Their maps
-    hold no field, `identity`, `gzip`, an empty value, `identity` then `gzip` in two fields,
-    and a byte outside visible ASCII. On 2026-12-08 six changes were made by hand, one at a
-    time, and each was undone
-    after. A value read though coded failed `an_answer_in_a_coding_not_asked_for_fails_the_call`,
-    `a_keyframe_in_a_coding_not_asked_for_fails_the_call`, and
-    `a_playlist_in_a_coding_not_asked_for_fails_the_call`. A message read though coded failed
-    `a_refusal_in_a_coding_not_asked_for_keeps_its_status_without_its_message`. A removed check
-    of the export failed `an_export_in_a_coding_not_asked_for_fails_the_download`. A comparison
-    that tells capitals from small letters failed
-    `an_answer_that_names_the_identity_coding_is_held`. The check of the export put before the
-    check of the head failed
-    `a_coded_export_that_the_check_refuses_fails_with_the_refusal_of_the_check`. A `coded` that
-    reads the first field alone failed `identity_then_gzip_is_coded`. On a Mac `cargo test` passed
-    with the 215 unit tests of `iris-transport`. On Linux `just check` passed over the whole tree.
-    From a Mac, `just viewer-live --allow-insecure-http` passed against the test daemon. It read
-    the camera list, the segments, the events, the playlist, a keyframe, the live feeds, and an
-    export of a minute, whose file was whole. The daemon answered none of those in a content
-    coding. A proxy before a daemon that sends a coding against the request, and a coded answer
-    cut short, were not seen.
+    `Client::export` in `crates/iris-transport/src/export.rs` fails with the same error after the
+    check of its head, so a coded head that the check refuses fails with the refusal of the check.
+    The tests of `src/client.rs` cover a value, a keyframe, a playlist, and a refusal in a
+    coding, and the header `Identity` with a capital. They cover `coded` on a header map with no
+    field, `identity`, `gzip`, an empty value, `identity` then `gzip` in two fields, and a byte
+    outside visible ASCII. The tests of `src/export.rs` cover a coded export, whose destination
+    keeps what it held and whose temporary file does not stay. The rules of both bullets were
+    last broken by hand on 2026-12-08. Under them, from a Mac,
+    `just viewer-live --allow-insecure-http` passed against the test daemon. It read the camera
+    list, the segments, the events, the playlist, a keyframe, the live feeds, and an export of a
+    minute, whose file was whole. The daemon answered none of those in a content coding.
 - **The timeline model** (§4, §5, §6), in `iris_client::timeline_model`
   (`crates/iris-client/src/timeline_model.rs`). The Linux viewer draws its timeline and seeks
-  through the model. That the position of AVPlayer equals the sum of the fragments' ticks is
-  **unverified** (§10).
+  through the model. §3.10 found the duration of an item of AVPlayer within 1 ms of the sum of the
+  fragments' ticks, and its position after a seek at the target, on a Mac and on an iPhone.
 - **The playback selection** (§4, §5, §6), in `iris_client::playback`
   (`crates/iris-client/src/playback.rs`). The Linux viewer serves each body of a `PlaybackSnapshot`
-  at its name on a loopback endpoint, and GStreamer fetches it there. That a resource loader hands
-  the same bodies to AVPlayer is **unverified** (§10). On 2026-11-22, on Linux, `just mutants`
-  tested 40 mutants of the file: 37 caught, 3 unviable, none missed.
+  at its name on a loopback endpoint, and GStreamer fetches it there. The resource loader of the
+  Apple viewer hands the same bodies to AVPlayer, which played them (§3.10). On 2026-11-22, on
+  Linux, `just mutants` tested 40 mutants of the file: 37 caught, 3 unviable, none missed.
 - **The sound placement rule** (§4, §5, §6), in `iris_client::sound_clock`
   (`crates/iris-client/src/sound_clock.rs`). `13-audio.md` §10.4 has the rule and its dated
   measurements in the Linux viewer. Sound against picture through Apple's renderers is
@@ -1925,68 +2542,44 @@ states what the Swift tree holds and how it is built and checked.
   `LIVE_MESSAGE_BYTES` has the value of the daemon's `MAX_LIVE_MESSAGE_BYTES`
   (`crates/iris-api/src/live.rs`). `LiveDecoder` reads each message through `live_message`, so the
   run of §3.6 read every message of the daemon's feeds through the framing. The fuzz target
-  `live_message` runs the framing on arbitrary bytes. No record in this document checks the
-  reconnect policy or the byte budget against a daemon.
-  `iris_client::live::LIVE_SILENCE` (`crates/iris-client/src/live/reconnect.rs`) is 10 seconds: the
-  longest a live session waits for anything to arrive, which is the answer to its handshake, its
-  first message, and each message after. The binding exports it as `live_silence()`
+  `live_message` runs the framing on arbitrary bytes. The tests of `crates/irisd/tests/viewer.rs`
+  below run the reconnect policy against the daemon binary. No record checks the byte budget
+  against a daemon.
+
+  `iris_client::live::LIVE_SILENCE` (`crates/iris-client/src/live/reconnect.rs`) is the limit of
+  silence of §4, 10 seconds, and the binding exports it as `live_silence()`
   (`crates/iris-ffi/src/live.rs`). The Linux viewer's transport bounds the connection with its
   handshake, and each wait for a message, by the limit (`crates/iris-transport/src/feed.rs`). A
-  wait that elapses fails the session as `SessionError::Silent`, whose text is `nothing arrived for
-  10s`, and the feed hands the policy a failed session. Whatever arrives ends a wait, a Ping or a
-  Pong included. `Feed` and its `run` keep their public form. Five tests run sessions with a limit
-  of 300 ms against loopback servers. They are
-  `a_session_that_hears_nothing_after_its_handshake_fails_as_silent`,
-  `a_handshake_that_is_never_answered_fails_as_silent`,
-  `a_session_that_goes_silent_after_a_fragment_fails_as_silent`,
-  `messages_closer_than_the_limit_keep_a_session` (fragments a third of the limit apart for longer
-  than twice the limit), and `a_silent_session_is_a_failed_one_to_the_feed`. The first three were
-  written before the change and failed by their deadline. On 2026-12-07 six changes were made by
-  hand, and each failed a test. A wait for a message with no limit, the connection with no limit,
-  and one limit for the whole session in place of one for each wait failed a test. A later wait on
-  a quarter of the limit, a silent session handed to the policy as closed, and the constant at 11
-  seconds failed a test too. On 2026-12-07, on Linux, `just mutants` went over
-  `crates/iris-transport/src/feed.rs`, `crates/iris-client/src/live/reconnect.rs`, and
-  `crates/iris-ffi/src/live.rs`: 45 mutants, 34 caught, 11 unviable, none missed, none timed out.
-  `cargo test` passed with 562 tests of `iris-client`, 246 of `iris-ffi`, and 192 and 7 of
-  `iris-transport`, and `just check` passed on Linux.
+  wait that elapses fails the session as `SessionError::Silent`, whose text is
+  `nothing arrived for 10s`, and the feed hands the policy a failed session. Whatever arrives ends
+  a wait, a Ping or a Pong included. Five tests of `feed.rs` run sessions with a limit of 300 ms
+  against loopback servers. They cover a session silent after its handshake, a handshake never
+  answered, and a session silent after a fragment. They cover fragments a third of the limit apart
+  for longer than twice the limit, which keep a session, and a silent session handed to the feed
+  as a failed one. The rules were last broken by hand on 2026-12-07. On that date, on Linux,
+  `just mutants` went over `crates/iris-transport/src/feed.rs`,
+  `crates/iris-client/src/live/reconnect.rs`, and `crates/iris-ffi/src/live.rs`: 45 mutants, 34
+  caught, 11 unviable, none missed, none timed out.
 
-  Seven tests of `crates/iris-ingest/src/live.rs` hand the ring its instants (`publish_at`,
-  `recent_from_sync_at`): `a_run_older_than_the_limit_is_not_replayed`,
-  `a_run_as_old_as_the_limit_is_replayed`, `a_frame_after_a_pause_makes_its_run_replayable`,
-  `a_stale_run_is_withheld_from_a_reader_but_kept`,
-  `a_sync_frame_after_a_stale_run_starts_the_replay_afresh`,
-  `the_limit_of_a_replayable_run_is_five_seconds`, and
-  `a_reader_before_the_clock_of_a_frame_is_given_the_run`. The first and the fourth failed before
-  the rule. Six changes made by hand on 2026-12-07 each failed a test. The comparison was made
-  strict. The cache was cleared when withheld. The instant came from sync frames alone. The limit
-  was 6 seconds. The instant came from the clock and not the one handed in. The age was counted
-  from the first frame of the run. One failed none: `duration_since` in place of
-  `saturating_duration_since`, which saturates in the standard library all the same.
+  The tests of `crates/iris-ingest/src/live.rs` hold the rule of age of §3.22 by handing the ring
+  its instants (`publish_at`, `recent_from_sync_at`). They cover a run older than the limit, a run
+  as old as the limit, and a frame after a pause, which makes its run replayable. They cover a
+  stale run that is withheld and kept, a sync frame after a stale run, the limit of five seconds,
+  and a reader before the clock of a frame. The rule was last broken by hand on 2026-12-07. One
+  change failed no test: `duration_since` in place of `saturating_duration_since`, which saturates
+  in the standard library all the same.
 
-  Nine tests of `crates/iris-transport/src/feed.rs` hold the event and its text:
-  `a_failed_session_tells_the_view_why_before_the_restart`,
-  `a_refused_handshake_tells_the_view_its_status` (the reason holds the status, and neither the
-  bearer nor an address), `a_silent_session_tells_the_view_how_long_nothing_arrived`,
-  `a_closed_session_tells_the_view_of_no_failure`, `video_after_a_failed_session_is_announced`,
-  `video_after_a_failure_is_announced_once`,
-  `a_failed_session_tells_the_view_its_source_text_once`,
-  `a_failure_leaves_out_a_source_its_text_ends_with`, and
-  `a_failure_keeps_a_source_that_its_text_holds_elsewhere`. The first three and the fifth failed
-  before the change. Four older tests were changed to hold the added event. Seven changes made by
-  hand on 2026-12-07 each failed a test. The event was sent after the restart. It was sent for a
-  closed session too. `Live` was announced during a back-off alone. The loop never cleared what it
-  had told of a failure. The loop never noted that it had told of one. The reason came without its
-  sources. "contains" stood in place of "ends with". The label of the tile was written on a Mac,
-  where `iris-gui` does not build; on Linux clippy was clean and its 94 tests passed,
-  `the_failed_state_names_the_reason_with_the_retry` among them.
+  The tests of `crates/iris-transport/src/feed.rs` hold the event of a failed feed and its text
+  (§4). They cover the reason sent before the restart, the status of a refused handshake without
+  the bearer or an address, and how long a silent session heard nothing. They cover a closed
+  session, which tells of no failure, and `Live` announced once after a failure. They cover a
+  source that the text of a failure ends with, which is left out. The rules were last broken by
+  hand on 2026-12-07. `the_failed_state_names_the_reason_with_the_retry` of
+  `crates/iris-gui/src/tile.rs` holds the label of the tile.
 
-  On 2026-12-07 `cargo test` passed on a Mac with 562 tests of `iris-client`, 201 and 7 of
-  `iris-transport`, and 142 unit tests of `iris-ingest`. On Linux `just check` passed over the
-  whole tree with both changes, and `just display-test` passed with the three display tests of the
-  viewer and its two playback tests. Two tests of `crates/iris-ingest/tests/adversarial_rtsp.rs`
-  fail on a Mac at a socket option of their fixture (`TCP_MAXSEG`), as they did before the change,
-  and pass on Linux.
+  On 2026-12-07, on Linux, `just check` passed over the whole tree with both rules, and
+  `just display-test` passed. Two tests of `crates/iris-ingest/tests/adversarial_rtsp.rs` fail on
+  a Mac at a socket option of their fixture (`TCP_MAXSEG`), and pass on Linux.
 
   The test `the_viewers_transport_meets_each_ending_of_a_daemons_live_session` of
   `crates/irisd/tests/viewer.rs` starts the daemon binary over the synthetic camera of the replay
@@ -2004,14 +2597,10 @@ states what the Swift tree holds and how it is built and checked.
   shows: a daemon that stops sends no close frame. Its session loop leaves at shutdown and drops
   the socket (`session` of `crates/iris-api/src/live.rs`), and its sends are refused once shutdown
   began. So a viewer shows a daemon that stops as a failed feed with the transport's text, and
-  then as a refused connection until the daemon is back. The test was written on a Mac, where
-  `irisd` does not build. On Linux, on 2026-12-07, it compiled as written, clippy of `irisd` was
-  clean, it passed three times in 2.2 seconds each, and the five tests of the file passed in 15.3
-  seconds. Three changes made by hand to the daemon on Linux failed it at its step, and each was
-  undone after. A seventeenth session admitted failed step 6: "fewer than 1 events within ten
-  seconds". A close frame sent at shutdown failed step 7: "the first event after SIGTERM is
-  `Restart`". An unknown stream answered with 503 failed step 4: "the failure is HTTP error: 503
-  Service Unavailable".
+  then as a refused connection until the daemon is back. On 2026-12-07, on Linux, the test passed
+  three times in 2.2 seconds each. On that date three changes made by hand to the daemon each
+  failed it at its step: a seventeenth session admitted, a close frame sent at shutdown, and an
+  unknown stream answered with 503.
 
   The test `a_sync_frame_past_the_message_limit_ends_a_live_session_as_oversized` of
   `crates/irisd/tests/viewer.rs` starts the daemon binary over a synthetic camera whose sync frames
@@ -2021,14 +2610,11 @@ states what the Swift tree holds and how it is built and checked.
   cannot fit one message it closes the session with the code 1009. A feed of `iris-transport` for
   the main stream is told `Oversized`, with a pause that is not zero, and then `Restart`, and its
   sink has counted no sample. Its next attempt is told the same two events. The camera list still
-  answers with the one camera, and the daemon stops on SIGTERM with success. The test was written
-  without a build. On 2026-12-08, on Linux, it compiled as written, `cargo clippy` found nothing in
-  `irisd`, and it passed three times in a row, in 3.56 to 3.73 s. The seven tests of the file
-  passed together in 15.31 s. On that date three changes were made by hand to the daemon, one at a
-  time, and each was undone after. A daemon that sends no close for such a frame failed the second
-  step: "fewer than 2 events within ten seconds". A close with the code 1000 in place of 1009
-  failed it too: "the first event is Restart". With the daemon's limit raised to 32 MiB the test
-  still passed. The daemon then had no cause to close, so the transport's own limit of a message
+  answers with the one camera, and the daemon stops on SIGTERM with success. On 2026-12-08, on
+  Linux, the test passed three times in a row, in 3.56 to 3.73 s. On that date two changes made by
+  hand to the daemon each failed its second step: no close sent for such a frame, and a close with
+  the code 1000 in place of 1009. With the daemon's limit raised to 32 MiB the test still passed.
+  The daemon then had no cause to close, so the transport's own limit of a message
   (`LIVE_MESSAGE_BYTES` of `iris-client`, set in `websocket_config` of
   `crates/iris-transport/src/feed.rs`) ended the session as oversized. That is read from the code
   and from the pass; no run told the two limits apart by what the feed was told. The test does not
@@ -2043,16 +2629,13 @@ states what the Swift tree holds and how it is built and checked.
   feed of the fifth camera is told `Failed` with 503 and then `Restart`, and counts no sample. One
   feed of the first camera is stopped. The feed of the fifth camera, which tries again every two
   seconds, then counts a sample within ten seconds. The camera list holds all five, and the daemon
-  stops on SIGTERM with success. The test was written without a build. On 2026-12-08, on Linux, it
-  compiled as written, `cargo clippy` found nothing in `irisd`, and it passed three times in a row,
-  in 2.38 to 2.40 s. The eight tests of the file passed together in 15.31 s. On that date three
-  changes were made by hand to the daemon, one at a time, and each was undone after. Each failed
-  the test at its step. With a limit of 65 the feed of the fifth camera was admitted, and the third
-  step failed: "fewer than 2 events within ten seconds". With a limit of 63 one feed of the 64
-  counted no sample, and the second step failed. With a session that never gives its slots back,
-  the fourth step failed: "the feed gave 0 samples within ten seconds". What the test does not
-  hold: the limit under sessions of a sub stream or of sound, the Swift transport at a daemon that
-  is full, and what a tile shows.
+  stops on SIGTERM with success. On 2026-12-08, on Linux, the test passed three times in a row, in
+  2.38 to 2.40 s. On that date three changes made by hand to the daemon each failed it at its step.
+  With a limit of 65 the feed of the fifth camera was admitted. With a limit of 63 one feed of the
+  64 counted no sample. With a session that never gives its slots back, the feed of the fifth
+  camera counted no sample within ten seconds. What the test does not hold: the limit under
+  sessions of a sub stream or of sound, the Swift transport at a daemon that is full, and what a
+  tile shows.
 
   The test `a_camera_whose_keyframes_are_twelve_seconds_apart_plays_without_a_failed_session`
   of `crates/irisd/tests/viewer.rs` starts the daemon binary over the one synthetic camera of the
@@ -2064,17 +2647,13 @@ states what the Swift tree holds and how it is built and checked.
   opened between two keyframes, counts a sample within 2 seconds. A session of the daemon first
   sends the run of frames since the last keyframe (`recent_from_sync` of the stream's ring,
   `crates/iris-api/src/live.rs`). So a session that opens between two keyframes does not wait for
-  the next one. The test was written without a build. On 2026-12-08, on Linux, it compiled and
-  passed as written, and `cargo clippy` refused one helper of it for a value assigned and never
-  read (`unused_assignments`). The helper was written again; `cargo clippy` then found nothing in
-  `irisd`, and the test passed three times in a row, in 14.25 to 14.27 s. The nine tests of the
-  file passed together in 15.35 s. Two changes were made by hand, one at a time, each undone
-  after. With a session given no run since the last keyframe, the second step failed: "the feed
-  gave 0 samples within 10s". With a ring that keeps a run of 15 frames at most, in place of 600
-  (`MAX_RECENT_FRAMES`, `crates/iris-ingest/src/live.rs`), the fourth step failed: "the feed gave
-  0 samples within 2s". What the test does not hold: a camera whose run between two keyframes
-  passes 600 frames; the Swift transport at such a camera; what a tile shows; a real camera with
-  such keyframes.
+  the next one. On 2026-12-08, on Linux, the test passed three times in a row, in 14.25 to 14.27 s,
+  and the nine tests of the file passed together in 15.35 s. Two changes made by hand each failed
+  it. With a session given no run since the last keyframe, the second step failed. With a ring
+  that keeps a run of 15 frames at most, in place of 600 (`MAX_RECENT_FRAMES`,
+  `crates/iris-ingest/src/live.rs`), the fourth step failed. What the test does not hold: a
+  camera whose run between two keyframes passes 600 frames; the Swift transport at such a camera;
+  what a tile shows; a real camera with such keyframes.
 
   The test `a_live_client_that_lags_gets_the_init_segment_again_then_the_next_sync_frame` of
   `crates/iris-api/tests/websocket_limits.rs` holds what the daemon's library sends to a live
@@ -2083,51 +2662,41 @@ states what the Swift tree holds and how it is built and checked.
   test then publishes twenty frames that are not sync frames and one sync frame, before the session
   takes any of them. The session is told that it missed frames. The client then reads the init
   segment again and then the sync frame, and none of the frames between. A frame published after
-  the sync frame follows it. The test was written without a build. On 2026-12-08, on Linux, it
-  compiled as written, `cargo clippy` found nothing in `iris-api`, and it passed three times in a
-  row. The eleven tests of the file passed together in 0.21 s. On that date changes were made by
-  hand, one at a time, and each was undone after. A session that keeps its sample entry after a lag
-  sent no init segment again, and the fourth step failed. A session that ends at a lag failed the
-  test at its fourth read. Three places make a session wait for a sync frame after a lag: the
-  subscriber of the ring, the session at the lag, and the session after it sends an init segment.
-  With the first removed, with the second removed, and with both removed, the test still passed.
-  With all three removed the fifth step failed: the client read the frame at decode time 18,000 and
-  not the sync frame at 63,000. No other test of the file failed under that change. What a viewer
-  makes of these messages rests on other tests. The feed of `iris-transport` hands every live
-  message to its sink (`crates/iris-transport/src/feed.rs`). Three tests of the live decoder
-  (`crates/iris-client/src/live/decoder.rs`) hold a second init segment, which gives the
+  the sync frame follows it. On 2026-12-08, on Linux, the test passed three times in a row, and
+  the eleven tests of the file passed together in 0.21 s. On that date changes were made by hand,
+  one at a time. A session that keeps its sample entry after a lag sent no init segment again, and
+  the fourth step failed. A session that ends at a lag failed the test at its fourth read. Three
+  places make a session wait for a sync frame after a lag: the subscriber of the ring, the session
+  at the lag, and the session after it sends an init segment. With the first removed, with the
+  second removed, and with both removed, the test still passed. With all three removed the fifth
+  step failed: the client read the frame at decode time 18,000 and not the sync frame at 63,000.
+  What a viewer makes of these messages rests on other tests. The feed of `iris-transport` hands
+  every live message to its sink (`crates/iris-transport/src/feed.rs`). Three tests of the live
+  decoder (`crates/iris-client/src/live/decoder.rs`) hold a second init segment, which gives the
   configuration of its stream. They hold that a frame that is not a sync frame right after it is
   refused, and that a sync frame after it is taken. What the test does not hold: a viewer's
   transport that lags against a daemon binary, and what a tile shows.
 
-  On 2026-12-07, with the limit that counts video frames (§3.22), `cargo test` passed on a Mac with
-  the 109 unit tests of `iris-replay`, the 142 of `iris-ingest`, and the 23 tests of
-  `crates/iris-ingest/tests/replay_server.rs` in 41 seconds. On Linux `just check` passed over the
-  whole tree, the tests of the daemon binary among them. On 2026-12-07 `just mutants` ran on Linux
-  over `crates/iris-ingest/src/live.rs`, `crates/iris-transport/src/feed.rs`, and
-  `crates/iris-client/src/live/reconnect.rs`, at the commit of the rule of age (§3.22). It tested
-  116 mutants in 47 minutes: 71 caught, 15 missed, 15 unviable, and 15 timed out. Every miss and
-  every timeout is in `live.rs`, in lines older than the rule of age. The two bounds of 64 MiB, the
-  bound of 600 frames, the accounting of an eviction, the count of a lag, and the bodies of three
-  `Debug` impls are the lines. No test holds those bounds at their edges. No mutant of the rule of
-  age, of the feed, or of the policy was missed.
+  The tests of `crates/iris-ingest/src/live.rs` hold the bounds of the ring at their edges. A run
+  of 600 frames is replayed whole, and one frame more is not. A run of 64 MiB is replayed whole,
+  and one byte more is not. A frame of 64 MiB reaches a subscriber, and one byte more empties the
+  fan-out. The fan-out holds 64 MiB for a subscriber that waits, evicts its oldest frame at one
+  byte more, and counts what an eviction freed. A subscriber that lags is told the exact number of
+  frames it missed. The three `Debug` texts print their fields and no payload. On 2026-12-08, on
+  Linux, `just mutants` ran over `live.rs`: 76 mutants in 40 minutes, 52 caught, none missed, 6
+  unviable, and 18 timed out. Each timeout is a hang, not a pass: a `publish` that does nothing, a
+  broken `next_action`, or the ring's `Drop` leaves a test waiting for a subscriber, and the
+  tool's limit ends it. A run of 2026-12-07 went over `live.rs`,
+  `crates/iris-transport/src/feed.rs`, and `crates/iris-client/src/live/reconnect.rs`, at the
+  commit of the rule of age (§3.22). It tested 116 mutants in 47 minutes: 71 caught, 15 missed, 15
+  unviable, and 15 timed out. Every miss and every timeout was in `live.rs`, in the lines of those
+  bounds and of the three `Debug` texts. Each of the fifteen, made by hand, fails one of the
+  tests above. No mutant of the rule of age, of the feed, or of the policy was missed.
 
-  On 2026-12-08, with the fault of sound (§3.22), `cargo test` passed on a Mac and on Linux. It ran
-  the 112 unit tests of `iris-replay`, the 155 of `iris-ingest`, and the 25 tests of
-  `crates/iris-ingest/tests/replay_server.rs`, in 41 seconds on the Mac and 43 seconds on Linux.
-  `cargo clippy` found nothing in `iris-replay`, `iris-ingest`, and `iris-tools` on either.
-
-  Thirteen tests of `crates/iris-ingest/src/live.rs` hold the bounds that the run of 2026-12-07
-  left without a test. A run of 600 frames is replayed whole, and one frame more is not. A run of
-  64 MiB is replayed whole, and one byte more is not. A frame of 64 MiB reaches a subscriber, and
-  one byte more empties the fan-out. The fan-out holds 64 MiB for a subscriber that waits, evicts
-  its oldest frame at one byte more, and counts what an eviction freed. A subscriber that lags is
-  told the exact number of frames it missed. The three `Debug` texts print their fields and no
-  payload. Each of the fifteen mutants that run missed, made by hand, fails a test. On 2026-12-08,
-  on Linux, `just mutants` ran over `live.rs` with those tests: 76 mutants in 40 minutes: 52
-  caught, none missed, 6 unviable, and 18 timed out. Each timeout is a hang, not a pass: a
-  `publish` that does nothing, a broken `next_action`, or the ring's `Drop` leaves a test waiting
-  for a subscriber, and the tool's limit ends it.
+  On 2026-12-07, with the limit that counts video frames (§3.22), the tests of `iris-replay` and
+  of `iris-ingest` passed on a Mac in 41 seconds, and `just check` passed on Linux. On 2026-12-08,
+  with the fault of sound (§3.22), those tests passed in 41 seconds on the Mac and in 43 seconds
+  on Linux.
 
   On 2026-12-08, on Linux, `just mutants` ran four times over
   `crates/iris-ingest/src/session.rs`, each time after tests were added:
@@ -2168,8 +2737,9 @@ states what the Swift tree holds and how it is built and checked.
   `crates/iris-transport/src/export.rs`, with the refusal of a coded answer, it tested 86 mutants
   in 5 minutes: 62 caught, 24 unviable, none missed, none timed out.
 - **The dependencies of `iris-client`** (§4, §5), in `crates/iris-client/Cargo.toml`, which names no
-  feature, no optional dependency, and no dev-dependency. The transport that needs networking and
-  TLS is `iris-transport`. On 2026-11-16, and again on 2026-11-18, on a Mac,
+  feature and no optional dependency. Its one dev-dependency is `bytes`, which `iris-mp4` depends
+  on too. The transport that needs networking and TLS is `iris-transport`. On 2026-11-16, and again
+  on 2026-11-18, on a Mac,
   `cargo tree --locked -p iris-client -e normal` listed as the crate's direct dependencies `http`,
   `iris-core`, `iris-mp4`, `serde`, `serde_json`, `thiserror`, and `url`. With `-e normal,build,dev`
   the whole tree had no networking or TLS crate, no `-sys` crate, and no `cc`, so neither the crate
@@ -2202,69 +2772,74 @@ states what the Swift tree holds and how it is built and checked.
   and a `BoxWriter` built without its initial capacity. With the two runs above, every
   source file of `iris-client`, of `iris-ffi`, and of `iris-transport` had a run on that
   date with no mutant missed.
-- **The tests of `iris-client` on three targets** (§5). On 2026-11-22
-  `cargo test --locked -p iris-client` passed on a Mac, and `just check` passed on a Linux host: 455
-  unit tests and 39 doctests of the crate on each. The `cross-test` recipe of the `justfile` runs
-  the crate's tests as 64-bit ARM code, with the tests of the other crates without C dependencies.
-  They run as `aarch64-unknown-linux-musl` code, on CI's 64-bit ARM runner, and elsewhere under
-  user-mode emulation. On 2026-11-17
+- **The tests of `iris-client` on three targets** (§5). On 2026-11-22 the tests of the crate
+  passed on a Mac and on a Linux host. The `cross-test` recipe of the `justfile` runs them as
+  64-bit ARM code, with the tests of the other crates without C dependencies. They run as
+  `aarch64-unknown-linux-musl` code, on CI's 64-bit ARM runner, and elsewhere under user-mode
+  emulation. On 2026-11-17
   `cargo tree --locked --target aarch64-unknown-linux-musl -e normal,dev,build -p iris-client`
   listed no `cc` crate and no `-sys` crate, so nothing in the crate's tests compiles C there. On the
-  same date `just cross-test`, run on an x86-64 Linux host, passed 945 tests under
-  `qemu-aarch64-static`. Of those, 282 were the crate's: 264 unit tests and 18 doctests. On
-  2026-11-18 `just cross-test`, run on a Linux host, passed 1,097 tests. Of those, 420 were the
-  crate's: 382 unit tests and 38 doctests. The log of that run does not record the host's
-  architecture, so it does not say whether the tests ran as native code or under
-  `qemu-aarch64-static`. The 1,097 is the sum of the `passed` counts on the
-  `test result` lines of the run, with two lines left out. Two tests of `iris-store` each run their
-  test binary again under `unshare`, and each of those second processes prints a line for its one
-  test. The record of 2026-11-17 does not say how its 945 was counted. In both runs 3 tests of other
-  crates were `#[ignore]`d.
+  same date `just cross-test` passed on an x86-64 Linux host, under `qemu-aarch64-static`. On
+  2026-11-18 it passed on a Linux host whose architecture the log of the run does not record.
 - **The binding crate** (§4), `iris-ffi` (`crates/iris-ffi`). It exports through UniFFI 0.32.2 the
-  API origin of `iris-client`, parsed under `PlainHttp::PrivateAddresses`, and the refusal
-  `ClientError`. It exports the request of the camera list: its method and its URL as text, its
-  wait for an answer, and its rule for what to read of an answer. It exports the check of the
-  camera list, which takes the head of an answer as a record and the body as bytes. The check
-  gives the cameras as records. Its tests call the exports from Rust. They show what the binding
-  hands over and not the Swift that UniFFI generates, which is **unverified**. On 2026-11-22, on a
-  Mac, the crate passed clippy with warnings as errors under `unsafe_code = "forbid"`, with its
-  feature `bindgen` and without it. On the same date
+  part of `iris-client` that the Swift of the viewer calls, and the refusal `ClientError`. That
+  part is the API origin, parsed under `PlainHttp::PrivateAddresses`, and each request with its
+  method, its URL, its body, its wait for an answer, and its rule for what to read of an answer.
+  It is the check of each answer, which takes the head as a record and the body as bytes. It is
+  the live URL, the limits of a live session, the live decoder, the reconnect policy, and the
+  sound clock. It is the time window, the pages of events, the playback selection, and the
+  timeline. It is the forms that add a camera, the slots of a strip of thumbnails, and the check
+  of a downloaded export. The rustdoc of `crates/iris-ffi/src/lib.rs` names each export. The tests
+  of the crate call the exports from Rust, and the tests of the Swift package call them through
+  the Swift that UniFFI generates (the entry of the package below). On 2026-11-22, on a Mac, the
+  crate passed clippy with warnings as errors under `unsafe_code = "forbid"`, with its feature
+  `bindgen` and without it. On the same date
   `cargo tree --locked -p iris-ffi -e normal,build --target aarch64-apple-ios --prefix none`
   listed no `reqwest`, `tokio`, or `rustls`, no `aws-lc` crate, no `cc`, and no `-sys` crate.
 - **The packaging of the binding** (§4), `iris-tools apple ffi`
-  (`crates/iris-tools/src/apple/ffi.rs`), which `just apple-ffi` runs. Its unit tests cover the
-  crates it refuses in a graph and the name of its target directory. `tests/apple.rs` of the
-  crate runs it as a process with a script in place of cargo, `lipo`, and `xcodebuild`, and
-  reads the commands, their environment, and the files it leaves. On 2026-11-22, on a Mac with Xcode
+  (`crates/iris-tools/src/apple/ffi.rs`), which `just apple-ffi` runs. Its unit tests cover
+  the crates it refuses in a graph, the five targets it lists and builds, and the name of
+  its target directory. Those of `crates/iris-tools/src/apple/files.rs` cover the
+  comparison of two packages. The step writes the libraries of the property list of the
+  framework in the order of their text. `xcodebuild` writes them in an order that varies
+  from one run to the next, and a package is compared byte by byte. On 2026-12-13, on a
+  Mac, a second and a third run of `just apple-ffi` over an unchanged binding each ended
+  with "the binding is the same as the one packaged, which stays as it is", in 2.2 s and
+  2.1 s. Before the order was fixed, each run of the real tools replaced the package, which
+  the tests over the script had not shown. `tests/apple.rs` of the crate runs it as a
+  process with a script in place of cargo, `lipo`, and `xcodebuild`, and reads the
+  commands, their environment, and the files it leaves. On 2026-11-22, on a Mac with Xcode
   27.0, the step built `iris-ffi` for the five targets and wrote the generated Swift and an
   XCFramework with the slices `ios-arm64`, `ios-arm64_x86_64-simulator`, and
-  `macos-arm64_x86_64`. On that date `xcrun vtool -show-build`, on one object taken from each
-  static library with `ar -x`, named a minimum of 27.0 for each. The platform was iOS for
-  `aarch64-apple-ios`, the iOS simulator for `aarch64-apple-ios-sim` and `x86_64-apple-ios`, and
-  macOS for the two macOS targets. The fields of the records in the generated Swift are `let`.
+  `macos-arm64_x86_64`. On that date `xcrun vtool -show-build`, on one object taken from
+  each static library with `ar -x`, named a minimum of 27.0 for each. The platform was iOS
+  for `aarch64-apple-ios`, the iOS simulator for `aarch64-apple-ios-sim` and
+  `x86_64-apple-ios`, and macOS for the two macOS targets. The fields of the records in the
+  generated Swift are `let`.
 - **The Swift package and the round trip through the binding** (§4), `apple/IrisKit`, which
-  `iris-tools apple check` (`just apple-check`) lints and tests. The tests of
-  `apple/IrisKit/Tests/IrisFFITests/BindingTests.swift` call each export of `iris-ffi` through
-  the generated Swift, on macOS. They cover the origin under the plain-HTTP policy, the request
-  of the camera list, what is read of an answer, and the check of the camera list with its
-  refusals.
-  The texts are those the tests of the crate assert in Rust. One test names every exported type
-  in a file that imports Foundation, so a name that collided would not compile. On 2026-11-22,
-  on a Mac with Xcode 27.0 and Swift 6.4, `just apple-check` passed: 17 tests. On that date,
-  with each export of `iris-ffi` changed by hand and the binding packaged again, the 16 tests
-  that call an export failed; the change was not kept. The tests run on macOS alone: on an iOS
-  device and in an iOS simulator the binding is **unverified**.
+  `iris-tools apple check` (`just apple-check`) lints and tests. The seven files of
+  `apple/IrisKit/Tests/IrisFFITests/` call each export of `iris-ffi` through the generated
+  Swift, on macOS and in an iPhone simulator (§3.27). No run of them was on an iOS device, where
+  the app calls the binding (§3.9). `KeepBindingTests.swift`, `ThumbnailBindingTests.swift`, and
+  `ProvisioningBindingTests.swift` are told in the entries of what they hold, below. The exports
+  of each paragraph here were last broken by hand on the date it gives, and a Rust test or a
+  Swift test failed under each break.
 
-  `LiveBindingTests.swift` calls the exports of a live view the same way: the live URL of a
-  stream, the limit of a message, the live decoder, and the reconnect policy. Its messages
-  are four literals of `apple/IrisKit/Tests/LiveBytes/LiveBytes.swift`, a target that both
-  test targets read: two init messages and two fragments. A test of
-  `iris-ffi` builds the same four with the encoder of `iris-mp4` and reads that file, so the
-  Swift tests read what the daemon's encoder writes. On 2026-11-29 `just apple-check` passed
-  with 42 tests of the binding. On that date each of these exports was changed by hand in
-  two builds of the binding, and a Swift test failed under each change; no change was kept.
-  On the same date, on Linux, `just mutants` went over the five files of the crate that
-  these exports changed. It tested 27 mutants: 18 caught, 9 unviable, none missed. One arm of
+  `BindingTests.swift` covers the origin under the plain-HTTP policy, the request of the camera
+  list, what is read of an answer, and the check of the camera list with its refusals. The
+  texts are those the tests of the crate assert in Rust. One test names every exported type in
+  a file that imports Foundation, so a name that collided would not compile. On 2026-11-22
+  each export was broken with the binding packaged again, and every test that calls an export
+  failed.
+
+  `LiveBindingTests.swift` calls the exports of a live view: the live URL of a stream, the
+  limit of a message, the live decoder, and the reconnect policy. Its messages are the five
+  literals of `apple/IrisKit/Tests/LiveBytes/LiveBytes.swift`, a target that both test targets
+  read: three init messages and two fragments. A test of `iris-ffi` builds the same messages
+  with the encoder of `iris-mp4` and reads that file, so the Swift tests read what the
+  encoder of the daemon writes. These exports were broken by hand on 2026-11-29, in two builds
+  of the binding. On the same date, on Linux, `just mutants` went over the five files of the
+  crate that hold them. It tested 27 mutants: 18 caught, 9 unviable, none missed. One arm of
   the live decoder has no test: a decoder configuration of a kind the crate does not know, of
   which `iris-mp4` has none.
 
@@ -2272,28 +2847,26 @@ states what the Swift tree holds and how it is built and checked.
   and the sound of a camera (`SoundClock` of `crates/iris-ffi/src/sound.rs`). The clock
   takes the media time in ticks and the running time in nanoseconds, as integers: a time
   that Swift can build and the clock refuses gives nothing, and no lift fails. The Rust
-  tests hold the example of `iris_client::sound_clock`, value for value. On 2026-11-29
-  `just apple-check` passed with 48 tests of the binding. On that date four changes were
-  made by hand in turn to the clock, and a Rust test failed under each. The binding was
-  packaged again under two of them, and a Swift test failed under each. No change was kept.
-  The pairing of a view with sound calls the clock (the entry of the pairing below).
+  tests hold the example of `iris_client::sound_clock`, value for value. The clock was broken
+  by hand on 2026-11-29, and the binding was packaged again under two of the four breaks. The
+  pairing of a view with sound calls the clock (the entry of the pairing below).
 
-  `RecordingBindingTests.swift` calls the exports of a recording. The first are the time
-  window (`TimeWindow` of `crates/iris-ffi/src/window.rs`) and the request and the check of
-  the spans a stream recorded (`crates/iris-ffi/src/segments.rs`). A window is an object that
-  only its check makes, so Swift holds none that the API refuses, and no lift of one can
-  fail. A wall-clock time crosses as its microseconds. On 2026-11-29 `just apple-check`
-  passed with 56 tests of the binding. On that date six changes were made by hand in turn to
-  these exports, and a Rust test failed under each; no change was kept. The loader of a
-  recording calls them (the entry of the recording below).
+  An object of the binding that holds a lock (`LiveDecoder`, `Reconnect`, `SoundClock`,
+  `EventPages`) takes it with `.lock().expect(..)` and panics on a poisoned lock, as
+  `STANDARDS.md` asks. A Rust test of each of the eleven methods holds that.
 
-  The same file calls the request and the check of a page of events
-  (`crates/iris-ffi/src/events.rs`), and the label of the kind of an event. An event crosses
-  as the record of `iris-client`. Its id crosses as its number, and a number that is no id
-  fails its lift with a `ClientError`, which UniFFI returns as the error of a call that
-  returns one. On 2026-11-29 `just apple-check` passed with 63 tests of the binding, and six
-  changes made by hand in turn to these exports each failed a Rust test. The timeline takes
-  events from Swift (below).
+  `RecordingBindingTests.swift` calls the exports of a recording, each broken by hand on
+  2026-11-29. The first are the time window (`TimeWindow` of `crates/iris-ffi/src/window.rs`)
+  and the request and the check of the spans a stream recorded
+  (`crates/iris-ffi/src/segments.rs`). A window is an object that only its check makes, so
+  Swift holds none that the API refuses, and no lift of one can fail. A wall-clock time
+  crosses as its microseconds. The loader of a recording calls them (the entry of the
+  recording below).
+
+  The same file calls the pages of the events of a window (`crates/iris-ffi/src/events.rs`),
+  and the label of the kind of an event. An event crosses as the record of `iris-client`. Its
+  id crosses as its number, and a number that is no id fails its lift with a `ClientError`,
+  which UniFFI returns as the error of a call that returns one.
 
   The same file calls the request and the check of a VOD playlist and the playback selection
   (`crates/iris-ffi/src/playback.rs`). The checked playlist is an object that only its check
@@ -2302,10 +2875,9 @@ states what the Swift tree holds and how it is built and checked.
   it does not hold, a reference on another origin, and a playlist without fragment timing,
   which `iris-client` refuses. The daemon answers 404 for a window in which nothing was
   recorded (`crates/iris-api/src/hls.rs`), so a viewer reads that from the segments, as the
-  Linux viewer does. On 2026-11-29 `just apple-check` passed with 73 tests of the binding,
-  and seven changes made by hand in turn to these exports each failed a Rust test.
+  Linux viewer does.
 
-  On that date a Swift test that is not in the tree timed these exports on the test Mac,
+  On 2026-11-29 a Swift test that is not in the tree timed these exports on the test Mac,
   five times each, with playlists of 10,000 fragments padded to a size. The check of a body
   of 1 MiB took 3.5 to 3.9 ms, of 16 MiB 27 to 29 ms, and of 63 MiB 100 to 114 ms. Making
   the selection took under 5 ms at each size. Handing a body back out took 1.0 to 1.6 ms,
@@ -2320,24 +2892,24 @@ states what the Swift tree holds and how it is built and checked.
   place of each event, the nearest event at the edge of its reach, and the ticks. A Swift
   test hands the timeline an event whose id is none, and the call throws "invalid event
   id". So a lift that fails with a `ClientError` reaches Swift as the error of a call that
-  returns one, as §4 says of such a type. On 2026-11-29 `just apple-check` passed with 86
-  tests of the binding, and twelve changes made by hand in turn to the timeline each failed
-  a Rust test.
+  returns one, as §4 says of such a type.
 
   The same file calls the range of an export (`export_window` of `crates/iris-ffi/src/export.rs`)
   and the extent of a range on the bar (`Timeline::extent`). The rule of the range is
   `export_window` of `iris_client::playback`, which the Linux viewer takes from there. Two marks in
   order give the window between them. One mark alone gives none, and neither do marks the other way
-  round. Marks over seven days apart throw "time range exceeds seven days". An extent is held to the
-  window. On 2026-11-29 `just apple-check` passed with 92 tests of the binding. Four changes made by
-  hand to the rule and five to its binding each failed a Rust test.
+  round. Marks over seven days apart throw "time range exceeds seven days". An extent is kept
+  inside the window.
 
   `ExportBindingTests.swift` calls the export of a window (`crates/iris-ffi/src/export.rs`). It
   calls its request for a main and for a sub stream, and what the request reads of an answer. It
   calls the check of its head and the name of its file. It calls `check_export_file` on a path
   with no file and on a file that is no MP4. The Rust tests of the crate write files that
   `iris-mp4` encodes: a whole export passes, one cut at a fragment ends early, and one cut inside
-  a fragment, or with one bit changed, is damaged. A refusal of a file crosses as the variant
+  a fragment, or with one bit changed, is damaged. The check reads an init segment of 9 MiB at
+  most (`MAX_EXPORT_INIT_BYTES`). A file whose init segment is longer is refused as damaged at
+  byte 0, with that segment unread. Two tests hold the bound: an export padded to it passes,
+  and one a byte longer is refused. A refusal of a file crosses as the variant
   `File` of `ClientError`. The rule is `check` of `iris_client::export_file`, whose tests build
   exports with a picture and its sound from the same encoder. They cover a picture that ends 89
   ticks before its declared end, which passes, and 90 ticks before it, which ends early. They
@@ -2347,56 +2919,58 @@ states what the Swift tree holds and how it is built and checked.
   target `export_rebase` runs it. The fuzz target `export_file` hands the scan of arbitrary bytes,
   with the checksums verified and without, to `check`. On 2026-12-06 it ran on the Linux host
   for ten minutes from an empty corpus, 1.08 × 10⁸ runs, without a finding
-  (`cargo fuzz run export_file -- -max_total_time=600`). The same day a wrapping sum put by
-  hand at the end of the picture failed a test. On 2026-11-29
-  the check of the binding read four exports of the test daemon and copies of them that were cut
-  and changed (§3.11). Changes were made by hand in turn: six to the reader of the edit, thirteen
-  to the rule, and eleven to the binding. Each failed a Rust test, but for one of the reader that
-  changed no answer.
+  (`cargo fuzz run export_file -- -max_total_time=600`). On 2026-11-29 the check of the binding
+  read four exports of the test daemon and copies of them that were cut and changed (§3.11). The
+  reader of the edit, the rule, and the binding were broken by hand on that date. One break of
+  the reader changed no answer and failed no test.
 - **The hand-written Swift of the viewer** (§4), the target `IrisKit` of the package. `Bearer`
-  (`apple/IrisKit/Sources/IrisKit/Bearer.swift`) makes a bearer as the Linux viewer makes its
-  own. It trims the text, takes an empty result as no bearer, and refuses a character outside
-  visible ASCII. Its description, its debug description, and its mirror show `Bearer(<redacted>)`.
-  The tests of `BearerTests.swift` probe the first and the last visible character and one past
-  each, and read each way of printing a bearer. On 2026-11-22 each rule was broken by hand in
-  turn, and each of the 13 tests failed under one break at least. `Transport.swift` makes the
-  `URLRequest` for a request of `iris-client`. The tests of `RequestTests.swift` read its
-  method, its URL, its timeout of 30 s, and `Authorization: Bearer` with the token, and find no
-  body and no `Content-Type`. Each failed under a break made by hand on that date. Every request
-  that the binding exports is a `GET` without a body. So a request with another method or with
-  a body is **unverified** in Swift.
-- **The Swift transport** (§4, §5), `Transport` of `apple/IrisKit/Sources/IrisKit/Transport.swift`,
-  over `URLSession`. Its tests (`TransportTests.swift`) send the request of the camera list to
-  `FixtureServer`, an HTTP server on the loopback written for them, so they show the transport
-  against that fixture and not against a daemon. They cover these rules. A redirect is not followed,
-  it is the answer, and the check refuses it as "listing the cameras failed with 302 Found". A body
-  is held whole at its limit, a mebibyte for the list and 16 KiB for the message of a refusal, and
-  not at one byte past it, declared or streamed in chunks. A body past a declared limit is not read.
-  A value cut short fails the call, and a message cut short leaves the refusal without it. The
-  bearer travels in `Authorization`. No cookie is sent back, and no answer comes from a cache. On
-  2026-11-22 each rule was broken by hand in turn and a test failed under each. Two observations of
-  `URLSession` on macOS 27, of that date, shaped the transport. `bytes(for:)` handed over the head
-  of an answer only once the first byte of its body had arrived. It ended the bytes of a 403 answer
-  without an error when the connection closed after 10 of 100 declared bytes. So the transport
-  counts the bytes it holds against the declared length, and the request asks for no content coding
-  (`Accept-Encoding: identity`), so that the declared length is that of the body. The transport sets
-  the wait of the request as the timeout of the `URLRequest`, and a test reads it as 30 s. No test
-  waits for it to pass. On that date a request with a timeout of 5 s, whose answer never sent a byte
-  of its body, failed after 5.0 s with `NSURLErrorTimedOut`: a dated observation. The branch for an
-  answer whose body is not to be read is **unverified**: no request the binding exports has such an
-  answer. The rule: `carriesCoding(_:)` of `Transport.swift` is true of a head whose
-  `Content-Encoding` is present and, trimmed and in lower case, is not `identity`. `send` refuses
-  such an answer when its body is to be read, before a byte of it is read. Three tests hold it:
+  (`apple/IrisKit/Sources/IrisKit/Bearer.swift`) makes a bearer as the Linux viewer makes its own.
+  It trims the text, takes an empty result as no bearer, and refuses a character outside visible
+  ASCII. Its description, its debug description, and its mirror show `Bearer(<redacted>)`. The tests
+  of `BearerTests.swift` probe the first and the last visible character and one past each, and read
+  each way of printing a bearer. `Transport.swift` makes the `URLRequest` for a request of
+  `iris-client`: its method, its URL, its timeout of 30 s, and `Authorization: Bearer` with the
+  token. A request that the binding gives a body carries it with `Content-Type: application/json`,
+  and one without a body names no content type. The tests of `RequestTests.swift` read a request
+  without a body. Those of `TransportTests.swift` read at a fixture a keep, a `POST` with its body,
+  and a removal, a `DELETE` with none. The rules of `BearerTests.swift` and of `RequestTests.swift`
+  were last broken by hand on 2026-11-22.
+- **The Swift transport** (§4, §5), `Transport` of
+  `apple/IrisKit/Sources/IrisKit/Transport.swift`, over `URLSession`. Its tests
+  (`TransportTests.swift`) send requests to `FixtureServer`, an HTTP server on the loopback
+  written for them, so they show the transport against that fixture and not against a
+  daemon. They cover these rules. A redirect is not followed, it is the answer, and the
+  check refuses it as "listing the cameras failed with 302 Found". A body is held whole at
+  its limit, a mebibyte for the list and 16 KiB for the message of a refusal, and not at
+  one byte past it, declared or streamed in chunks. A body past a declared limit is not
+  read. A value cut short fails the call, and a message cut short leaves the refusal
+  without it. The bearer travels in `Authorization`. No cookie is sent back, and no answer
+  comes from a cache. An answer whose body is not to be read, as that of a removal is, is
+  held without one. Each rule but that one was last broken by hand on 2026-11-22. Two
+  observations of `URLSession` on macOS 27, of that date, shaped the transport.
+  `bytes(for:)` handed over the head of an answer only once the first byte of its body had
+  arrived. It ended the bytes of a 403 answer without an error when the connection closed
+  after 10 of 100 declared bytes. So the transport counts the bytes it holds against the
+  declared length. The transport reads a body as a data task with a delegate of that task,
+  which holds the pieces the session hands over, and §3.28 measured it against a read byte
+  by byte. The transport sets the wait of the request as the timeout of the `URLRequest`,
+  and a test reads it as 30 s. No test waits for it to pass. On that date a request with a
+  timeout of 5 s, whose answer never sent a byte of its body, failed after 5.0 s with
+  `NSURLErrorTimedOut`: a dated observation.
+
+  The content coding (§3.23, §4). Every request asks for no content coding
+  (`Accept-Encoding: identity`), so that the declared length is that of the body.
+  `carriesCoding(_:)` of `Transport.swift` is true of a head whose `Content-Encoding` is present
+  and, trimmed and in lower case, is not `identity`. `send` refuses such an answer when its body is
+  to be read, before a byte of it is read. Three tests hold it:
   `aValueInACodingNotAskedForFailsTheCall` holds the failure of a call in a coding,
   `aRefusalInACodingNotAskedForKeepsItsStatusWithoutItsMessage` holds the refusal with status 403
   and no body, and `anAnswerThatNamesTheIdentityCodingIsHeld` holds the header `Identity` with a
-  capital. Written first, the first two failed: the transport had held 50 decoded bytes. On
-  2026-12-08 three changes made by hand in turn each failed a test. The refusal was removed, the
-  comparison was made to tell capitals from small letters, and the refusal was thrown for the
-  message of a refusal too. The 41 tests of `TransportTests.swift` passed. On 2026-12-08, from a
-  Mac, `just apple-live` passed against the test daemon with the Swift transport's refusal of a
-  coded answer in force. It read the camera list, a recording, the events of a day, a live feed of
-  each kind, and an export of a minute. The daemon answered none of those in a content coding.
+  capital. Without the refusal the transport held 50 decoded bytes of a coded answer (§3.23). The
+  rule was last broken by hand on 2026-12-08. On that date, from a Mac, `just apple-live` passed
+  against the test daemon under it. It read the camera list, a recording, the events of a day, a
+  live feed of each kind, and an export of a minute. The daemon answered none of those in a content
+  coding.
 - **The store of bearers** (§4), `KeychainStore` of
   `apple/IrisKit/Sources/IrisKit/KeychainStore.swift`. Its tests (`KeychainTests.swift`) run over
   a layer that answers the four `SecItem` calls from memory, so they show the queries the store
@@ -2428,20 +3002,18 @@ states what the Swift tree holds and how it is built and checked.
   connection that waits, and the timer. They cannot show a path that is denied the local
   network, or a connection that fails: both are **unverified** until a device shows them (§10).
   The probe keeps its first answer for a caller that waits later (`Deciding` of the same
-  file). A review of 2026-12-08 found that an event was dropped while no caller waited.
-  The timer of the probe starts before its caller waits. A timer that ended first, as
-  after a process was suspended between the two, lost the end of its time, and a
-  connection that then only waited left the probe without an answer for ever. Five tests
-  of `ProbeTests.swift` hand events to `Deciding` before and after a caller waits, each
-  under a bound of two seconds. With the earlier code put back by hand on that date,
-  three of them failed, two of them at the bound. Three more changes made by hand each
-  failed a test. `swift test` passed with 956 tests of the viewer and 137 of the binding.
-  No run suspended a process to make the timer end first.
+  file). The timer of the probe starts before its caller waits. So an answer that is dropped
+  while no caller waits would lose the end of a timer that ended first, as after a process was
+  suspended between the two. A connection that then only waited would leave the probe without
+  an answer for ever. Five tests of `ProbeTests.swift` hand events to `Deciding` before and
+  after a caller waits, each under a bound of two seconds. The rule was last broken by hand on
+  2026-12-08. No run suspended a process to make the timer end first.
 - **The connection of the app** (§4, §6), `Connection` of
   `apple/IrisKit/Sources/IrisKit/Connection.swift`, the model that the views show. Its tests
   (`ConnectionTests.swift`) give it a fetcher that answers from a queue, a store in memory, and
-  a probe that runs the real decision over a script. So they show the model and not a network,
-  a Keychain, or a device. They cover these rules. A refused origin sends nothing, saves
+  a probe that runs the real decision over a script. What the connection remembers is kept in
+  memory too (`MemoryValues`, §9.6). So they show the model and not a network, a Keychain, a
+  preference domain, or a device. They cover these rules. A refused origin sends nothing, saves
   nothing, and is not remembered. A typed bearer is saved for its origin before the request.
   An empty bearer field uses the bearer saved for the origin typed, and never that of another
   origin. A refusal of the Keychain sends nothing. A launch whose Keychain refuses the saved
@@ -2459,8 +3031,8 @@ states what the Swift tree holds and how it is built and checked.
   container and for one without. `ConnectionTests.swift` covers a launch with a handoff and
   without one, a handoff with an origin that is refused, and an app that comes to the front
   with a handoff and without one. On 2026-11-22 each rule was broken by hand in turn and a
-  test failed under each. One break first left every test passing: a longer file cut at the
-  limit. A test with blanks past the limit was added, and it failed under that break.
+  test failed under each. A test with blanks past the limit holds that a longer file is not
+  cut at the limit.
 
   `HandoffWatch` of `apple/IrisKit/Sources/IrisKit/HandoffWatch.swift` watches the directory
   for the Mac app. `HandoffWatchTests.swift` covers a watch that makes its directory, a file
@@ -2471,16 +3043,17 @@ states what the Swift tree holds and how it is built and checked.
   it does.
 - **The handoff by the build steps** (§4), `crates/iris-tools/src/apple/handoff.rs`, with
   `iris-tools apple device` and `iris-tools apple mac`, which `just apple-device` and `just
-  apple-mac` run. The environment names the daemon, as for the Linux viewer: `IRISD_API` and
-  `IRISD_TOKEN`. A step hands over both or neither, and stops before any command when one is
-  set alone. It writes the file for its owner alone under another name and moves it into
-  place. The device step has `devicectl` copy it into the container of the app between the
-  install and the launch, and removes its copy on the Mac whether the copy was made or not.
-  The Mac step leaves it in the directory of Application Support named by the bundle
-  identifier, and opens the app. The unit tests cover the two variables, the text of the
-  file, its mode, and a part that cannot be moved. `tests/apple.rs` of the tool covers the
-  commands of both steps, and shows that no argument and no message holds either value. On
-  2026-11-22 each rule was broken by hand in turn, and a test failed under each.
+  apple-mac` run. The environment names the daemon, as for the Linux viewer: `IRISD_API`
+  and `IRISD_TOKEN`. A step hands over both or neither, and stops before any command when
+  one is set alone. It writes the file for its owner alone under another name and moves it
+  into place. The device step has `devicectl` copy it into the container of the app between
+  the install and the launch, and removes its copy on the Mac whether the copy was made or
+  not. The Mac step leaves it in the directory of Application Support named by the bundle
+  identifier, and opens the app. When the app cannot be opened, the step removes the file.
+  The unit tests cover the two variables, the text of the file, its mode, and a part that
+  cannot be moved. `tests/apple.rs` of the tool covers the commands of both steps, and
+  shows that no argument and no message holds either value. On 2026-11-22 each rule was
+  broken by hand in turn, and a test failed under each.
 
   On 2026-11-22, with a test daemon at a plain-HTTP origin of RFC 1918 named in the
   environment, both steps ran:
@@ -2508,44 +3081,41 @@ states what the Swift tree holds and how it is built and checked.
   bearer in the handshake, and a second session without a cookie of the first. They cover a
   session closed while it waits, also before its handshake is answered, and a failed session
   that is closed toward the daemon. On 2026-11-29 each rule was broken by hand in turn and a
-  test failed under each. One break at first left every test passing: a close code beside an
-  error other than a lost connection. A test of the function was added for it. No test shows
-  that the session does not wait for connectivity.
-  On 2026-12-07 a review of `Transport.swift` and `LiveSocket.swift` reported seven findings from
-  reading, with nothing run. Tests written before any change settled them. A `receive()` after a
-  `close()` gives `.ended(.closed, nil)` in milliseconds (the review had it waiting without end),
-  before the session connects, after a message, and after a wait. A cancelled `send` ends without
-  its answer, before its head and during its body (the review had it giving its answer). So six
-  findings were not defects and one was a doc comment that said a request carries no body. The five
-  tests stayed: `aSessionClosedBeforeItConnectsGivesClosed`,
+  test failed under each. A test of the function holds a close code beside an error other
+  than a lost connection. No test shows that the session does not wait for connectivity.
+
+  A `receive()` after a `close()` gives `.ended(.closed, nil)` in milliseconds: before the
+  session connects, after a message, and after a wait. A cancelled `send` ends without its
+  answer, before its head and during its body. Five tests hold both:
+  `aSessionClosedBeforeItConnectsGivesClosed`,
   `aSessionClosedAfterAMessageGivesClosedAtEveryCall`, `aSessionClosedWhileItWaitsGivesClosedAgain`
-  (`LiveSocketTests.swift`), `aCancelledRequestEndsWithoutItsAnswer`,
-  `aRequestCancelledDuringItsBodyEndsWithoutItsAnswer` (`TransportTests.swift`). The two older
-  tests of a close during a wait set no bound on their wait, and a `close()` changed by hand
-  to cancel nothing hung the whole run. Each was given a bound of five seconds; with that
-  change made by hand again, five tests failed and the run ended by itself in 5.2 seconds. The
-  review's check of time raised what §3.21 then researched. The socket keeps the limit itself:
-  `LiveSockets(silence:)` takes `liveSilence()` of the binding by default, and each `receive()`
-  of a session races the task's receive against a clock of the limit in a task group. When the
-  clock wins, the socket keeps a failed end with the text `nothing arrived for 10 seconds` and
-  cancels the task, which ends the receive that waits. A clock whose sleep was cancelled decides
-  nothing, so a feed whose task is cancelled still ends by its close. The limit covers the
-  handshake, since the first receive connects. Twelve tests of `LiveSocketTests.swift` run sessions
-  with a limit of 300 ms against the fixtures. They cover a session silent after its handshake,
-  a handshake never answered, and a session silent after a message. They cover messages closer
-  than the limit that keep a session for longer than twice the limit, a silent end given again,
-  and a silent session closed to the daemon. They cover a close before the limit, a cancelled
-  task that does not end a session as silent, the default limit equal to that of the binding,
-  and three of the text. The first three were written before the change and failed by their
-  bound. Five changes made by hand on 2026-12-07 each failed a test. The clock's win cancelling
-  nothing (five tests), a cancelled sleep taken as silence, and one clock for the session in
-  place of one for each receive failed a test. The clock twenty times as long, and the text in
-  seconds for 300 ms, failed a test. One change failed no test: keeping the silent end although
-  the view had closed the session, which no test reaches. The fixture gained a step that waits
-  (`LiveFixture.swift`). `LiveSilenceProbeTests` is the probe of §3.21. On 2026-12-07 `swift test`
-  passed with 935 tests of the viewer and 137 of the binding, three times. `just apple-check`
-  passed. `just apple-live` passed against the test daemon with the limit in force: the three feeds
-  of a test camera configured, 21,972 events in 12 requests, and an export of 55,078,212 bytes.
+  (`LiveSocketTests.swift`), `aCancelledRequestEndsWithoutItsAnswer`, and
+  `aRequestCancelledDuringItsBodyEndsWithoutItsAnswer` (`TransportTests.swift`). Each test of a
+  close during a wait has a bound of five seconds. With a `close()` changed by hand to cancel
+  nothing, five tests failed and the run ended by itself in 5.2 seconds.
+
+  The socket keeps the limit of silence itself (§3.21, §4). `LiveSockets(silence:)` takes
+  `liveSilence()` of the binding by default, and one watchdog of a session, started by its
+  first `receive()`, sleeps until the wait of the receive that is open has lasted the
+  limit. It then keeps a failed end with the text `nothing arrived for 10 seconds` and
+  cancels the task, which ends the receive that waits. The wait of a cancelled task is not
+  timed, so a feed whose task is cancelled still ends by its close. The time a reader
+  spends between two receives is no wait. The limit covers the handshake, since the first
+  receive connects. A session once raced each receive against a clock in a task group, and
+  §3.28 measured both. Fifteen tests of `LiveSocketTests.swift` run sessions with a short
+  limit against the fixtures. Three of them cover a reader that spends longer than the
+  limit on a message, a session whose reader is away, and the wait of a cancelled task past
+  the limit. They cover a session silent after its handshake, a handshake never answered,
+  and a session silent after a message. They cover messages closer than the limit that keep
+  a session for longer than twice the limit, a silent end given again, and a silent session
+  closed to the daemon. They cover a close before the limit, a cancelled task that does not
+  end a session as silent, the default limit equal to that of the binding, and three of the
+  text. The rule was last broken by hand on 2026-12-07. One change failed no test: keeping
+  the silent end although the view had closed the session, which no test reaches.
+  `LiveSilenceProbeTests` is the probe of §3.21. On that date `just apple-live` passed
+  against the test daemon with the limit in force. It configured the three feeds of a test
+  camera, read the events of a day page after page, and downloaded an export of 55,078,212
+  bytes.
 - **The feed of a live view** (§4, §5), `LiveFeed` of
   `apple/IrisKit/Sources/IrisKit/LiveFeed.swift`: the loop of `Feed::run` of `iris-transport`
   in Swift, over the `Reconnect` that the binding exports. `LiveFeedTests.swift` runs it over
@@ -2587,13 +3157,13 @@ states what the Swift tree holds and how it is built and checked.
   `Pairing(holdsPicture:)` takes one, and `pairedInputs` holds the picture of a view with sound from
   its first frame. `pictureInput(of:into:)` holds the picture of a main stream and shows that of a
   sub stream on arrival (`apple/IrisKit/Sources/IrisKit/LiveSound.swift`). The connection makes the
-  view of a main stream with one of the two. Five tests of the clock, one of the binding, three of
-  the pairing, and three of the inputs cover the rule. Three more play a session through the sink of
-  a view that the connection made, and read whether its clock runs. It runs for a main stream with
-  sound and without, and not for a tile. They need an init message whose parameter sets a platform
-  decoder takes, which `LiveBytes` holds, and which a test of `iris-ffi` builds too. On 2026-12-01
-  four changes were made by hand to the clock and eight to the Swift, in turn, and each failed a
-  test. `just apple-check` passed with 845 tests of the viewer and 134 of the binding. On Linux,
+  view of a main stream with one of the two. The tests of `sound_clock.rs`, of the binding, of
+  `PairingTests.swift`, and of `LiveSoundTests.swift` cover the rule. Three of
+  `ConnectionTests.swift` play a session through the sink of a view that the connection made, and
+  read whether its clock runs. It runs for a main stream with sound and without, and not for a
+  tile of the grid whose sound is off. They need an init message whose parameter sets a platform
+  decoder takes, which `LiveBytes` holds, and which a test of `iris-ffi` builds too. The rule was
+  last broken by hand on 2026-12-01, in the clock and in the Swift. On that date, on Linux,
   `just mutants` ran over `sound_clock.rs` of `iris-client` and `sound.rs` of `iris-ffi`. It tested
   46 mutants: 43 caught, 3 unviable, none missed.
 
@@ -2606,7 +3176,7 @@ states what the Swift tree holds and how it is built and checked.
   to 1.1 s by the probe, no frame was within 288 ms of its time, and the platform counted
   63 to 76 in a minute. With a system activity held it counted 89 and 90. So the count does
   not follow how early a frame is enqueued, and what it counts is **unverified** (§10).
-  Nothing of this was run on an iPhone, and nobody has looked at the held picture.
+  Nothing of this was run on an iPhone, and the held picture was not looked at.
 - **The pairing of picture and sound** (§4), `Pairing` of
   `apple/IrisKit/Sources/IrisKit/Pairing.swift`, over the sound clock that the binding
   exports. It says how each sample of the two feeds of a camera is shown. A pairing that
@@ -2618,23 +3188,21 @@ states what the Swift tree holds and how it is built and checked.
   `iris_client::sound_clock` as play times. It covers a sample after the first of each feed,
   an early arrival that moves the sound, and a restart of each feed. It covers the times
   that the clock refuses, at the edge of its range, which leave the pairing as it was. On
-  2026-11-29 each rule was broken by hand in turn. One break left every test passing: a
-  fallback for an offset that the clock leaves out. It could never differ and was removed.
+  2026-11-29 each rule was broken by hand in turn and a test failed under each.
 - **The picture's sink** (§4), `LayerSink` of `apple/IrisKit/Sources/IrisKit/PictureSink.swift`,
   behind the protocol `PictureSink` that the model of a view is tested through. It holds an
-  `AVSampleBufferDisplayLayer` and the receiver of its renderer, and enqueues each sample for
-  immediate display. A function names what an answer of the receiver means for a view.
-  `PictureSinkTests.swift` hands that function each answer but one: the lost decoder, which
-  a program cannot make (§3.9). The other tests use a layer in no window. They cover a sample
-  taken by a configured sink, a sample before any configuration, and a sample outside its
-  message. They cover a configuration of sound, a configuration that the platform refuses
-  after one it took, and a sample after a flush. On 2026-11-29 each rule was broken by hand
-  in turn and a test failed
-  under each. No test shows what a flush does to the renderer, or that a frame is shown on
-  arrival: the runs of §3.9 enqueued the same way in a window. The sink lives on the main
-  actor, where the platform keeps a display layer. A first version did not, and the builds
-  of the app warned of it while they ended with success. So `iris-tools apple check` stops
-  on a warning of the tests or of a build, and a clean tree prints none.
+  `AVSampleBufferDisplayLayer` and the receiver of its renderer, and enqueues each sample to
+  show on arrival or at a running time. A function names what an answer of the receiver means
+  for a view. `PictureSinkTests.swift` hands that function each answer but one: the lost
+  decoder, which a program cannot make (§3.9). The other tests use a layer in no window. They
+  cover a sample taken by a configured sink, a sample before any configuration, and a sample
+  outside its message. They cover a configuration of sound, a configuration that the platform
+  refuses after one it took, and a sample after a flush. On 2026-11-29 each rule was broken by
+  hand in turn and a test failed under each. No test shows what a flush does to the renderer,
+  or that a frame is shown on arrival: the runs of §3.9 enqueued the same way in a window. The
+  sink lives on the main actor, where the platform keeps a display layer. A sink that does not
+  makes the builds of the app warn while they end with success. So `iris-tools apple check`
+  stops on a warning of the tests or of a build, and a clean tree prints none.
 
   The sink takes a sample to show on arrival or at a running time. The first sample for a
   running time starts the synchronizer of the sink on the time of the host clock
@@ -2676,22 +3244,24 @@ states what the Swift tree holds and how it is built and checked.
   each rule of both files was broken by hand in turn and a test failed under each. The
   input of a picture and the input of a sound read a message through one function
   (`LiveInput.swift`). No test hears a sample.
-- **The sound of the focused view** (§4, §6). The tile of the main stream of a camera with
-  sound has a switch of that sound (`Connection.tile(for:kind:)`, `LiveTile.sound`). Its
-  audio feed plays through a sink under the synchronizer of the picture, and one pairing
-  places both inputs (`pairedInputs` of `LiveSound.swift`). The grid suspends the sound of a
-  focus while the scene is in the background, and turns it off as the focus is left. The
+- **The sound of the focused view** (§4, §6). A tile of a camera with sound has a switch of
+  that sound, on either stream (`Connection.tile(for:kind:)`, `LiveTile.sound`). In a focused
+  view the audio feed plays through a sink under the synchronizer of the picture, and one
+  pairing places both inputs (`pairedInputs` of `LiveSound.swift`). That pairing holds the
+  picture from its first frame, with the sound on or off (the entry of the hold above). The
   focused view has a button that turns the sound on and off (`apple/Iris/PictureView.swift`).
   On iOS the app takes the audio session for playback while a sound plays (`DeviceAudio`).
-  Once the sound has played, the picture stays held until the focus is left.
+  The grid suspends the sound of a focus while the scene is in the background. What a focus
+  takes from the view under it, and gives back as it is left, is in the entry of the order of
+  the tiles, the groups, and the sound of a tile, below.
 
   `ConnectionTests.swift` covers which tile has a sound, the URL and the bearer of its
   audio feed, and the audio it takes. It reads the timebase of the layer of a tile: stopped
-  before the sound, and running once a sample of the sound arrived. `LiveGridTests.swift`
-  covers the sound of a focus that is left, of another camera focused, of the background,
-  and of a closed grid. `LiveSoundTests.swift` covers two inputs made together: the picture
-  is held once the sound plays. On 2026-11-29 each rule was broken by hand in turn and a
-  test failed under each.
+  before its first frame, and running once a sample of the sound arrived. `LiveGridTests.swift`
+  and `GridSoundTests.swift` cover the sound of a focus that is left, of another camera
+  focused, of the background, and of a closed grid. `LiveSoundTests.swift` covers two inputs
+  made together: the picture is held before their sound. Each rule of this entry as it stood
+  on 2026-11-29 was broken by hand on that date.
 
   On 2026-11-29 the app ran on the test Mac against the test daemon, built by
   `just apple-mac` with the probe of the entry of the live views, and with the output of
@@ -2709,11 +3279,11 @@ states what the Swift tree holds and how it is built and checked.
 
   Nothing was heard in these runs, and none of them was made on an iPhone.
 
-  On 2026-11-29 a person used the app that `just apple-device` and `just apple-mac` built
-  from this tree, on an iPhone and on the Mac, against the test daemon. They said that the
-  picture and the sound of the cameras work on both. That is the one record of a picture
-  seen and a sound heard in the app. It says nothing of how far the sound is from its
-  picture, or of the frames that the platform dropped.
+  On 2026-11-29 the app that `just apple-device` and `just apple-mac` built from this tree
+  ran on an iPhone and on the Mac, against the test daemon. The picture of a camera was seen
+  and its sound was heard on both. That is the one record of a picture seen and a sound
+  heard in the app. It says nothing of how far the sound is from its picture, or of the
+  frames that the platform dropped.
 - **The switch of a sound** (§4, §6), `SoundSwitch` of
   `apple/IrisKit/Sources/IrisKit/SoundSwitch.swift`. The sound of a view is off at first.
   While it is on and not suspended, its feed runs and the app holds the audio of the device,
@@ -2723,16 +3293,16 @@ states what the Swift tree holds and how it is built and checked.
   covers a sound that the daemon does not have. On 2026-11-29 each rule was broken by hand
   in turn and a test failed under each.
 - **The model of a live view** (§4, §6), `LiveView` of
-  `apple/IrisKit/Sources/IrisKit/LiveView.swift`. `LiveViewTests.swift` runs it over scripted
-  sessions. It covers what each event of the feed shows: a fragment taken, an oversized end
-  with its pause, and a refusal with its status. It covers a failure with its text and
-  without one, a closed session, and a stream without a feed. It covers a start, a second
-  start, a stop, which closes the session and resets what took the messages, and a start
-  after a stop. An
-  event of a run that was stopped changes nothing. On 2026-11-29 each rule was broken by hand
-  in turn and a test failed under each. Whether a stop releases the decoder of the platform
-  is **unverified**: the stop flushes the receiver, and no run measured what the system then
-  holds.
+  `apple/IrisKit/Sources/IrisKit/LiveView.swift`. `LiveViewTests.swift` runs it over
+  scripted sessions. It covers what each event of the feed shows: a fragment taken, an
+  oversized end with its pause, and a refusal with its status. It covers a failure with its
+  text and without one, a closed session, and a stream without a feed. It covers a start, a
+  second start, a stop, which closes the session and resets what took the messages, and a
+  start after a stop. That start waits for the reset of the stop before its feed runs
+  (§3.28). An event of a run that was stopped changes nothing. On 2026-11-29 each rule was
+  broken by hand in turn and a test failed under each. Whether a stop releases the decoder
+  of the platform is **unverified**: the stop flushes the receiver, and no run measured
+  what the system then holds.
 - **The caption of a live view** (§6), `LiveView.Phase.caption`. A view that is live and one
   that is not started have none. The others say what the view waits for or why it shows no
   picture. They carry the pause after a frame too large, in whole seconds and one at least.
@@ -2745,20 +3315,25 @@ states what the Swift tree holds and how it is built and checked.
   bearer as one value, so a sign-out forgets both. The tests of `ConnectionTests.swift` cover
   the URL and the bearer of the session a tile opens, for the sub and the main stream. They
   cover no tile without a camera list, after a refusal, after a sign-out, and for a camera
-  whose id is none. On 2026-11-29 each rule was broken by hand in turn. One break at first
-  left every test passing: a sign-out that kept the origin and the bearer. A test was added
-  for it.
+  whose id is none. On 2026-11-29 each rule was broken by hand in turn and a test failed
+  under each. A test holds that a sign-out forgets the origin and the bearer.
 - **The grid of a connection** (§4), `Connection.grid` and `LiveGrid.close()`. A connection
   that shows a camera list holds the grid of it. When it leaves the list it closes the grid:
   every view stops, the focus is left, and the grid starts nothing again. So no feed outlives
-  a sign-out or a refusal, and a connection that lists its cameras again makes its grid
+  a sign-out or a refusal, and a connection that lists other cameras makes its grid
   afresh. `ConnectionTests.swift` and `LiveGridTests.swift` cover each of these over scripted
   sessions. On 2026-11-29 each rule was broken by hand in turn and a test failed under each.
+  A refresh that lists the same cameras keeps the grid. A grid that is made afresh shows the
+  sounds that were on and the group that was open in the grid before it. The entry of the
+  order of the tiles, the groups, and the sound of a tile, below, says both.
 - **Which live views run** (§4, §6), `LiveGrid` of
   `apple/IrisKit/Sources/IrisKit/LiveGrid.swift`. The grid has a tile for each camera, on its
-  sub stream. A tile runs while it is on screen, up to sixteen in the order of the list. A
+  sub stream. A tile runs while it is on screen, up to sixteen in the order of the tiles,
+  which is that of the owner (the entry of the order of the tiles, below). A
   focused camera runs alone, on its main stream. Nothing runs from the moment the scene of
-  the app is in the background until it is active again. A scene that is inactive changes
+  the app is in the background until it is active again. On an iPhone no tile and no view of a
+  group runs while a sheet covers them (`LiveGrid.sheet(covers:)`), and their sounds wait with
+  them. A scene that is inactive changes
   nothing: it is passed on the way to the background and on the way back.
   `LiveGridTests.swift` covers each rule over tiles whose sessions are scripted, with the cap
   at two and a tile past it. On 2026-11-29 each rule was broken by hand in turn and a test
@@ -2767,28 +3342,37 @@ states what the Swift tree holds and how it is built and checked.
 
   The connection keeps where the scene stands and tells each grid that it makes
   (`Connection.moved(to:)`). A camera list that arrives while the scene is in the
-  background makes a grid that runs nothing until the scene is active again. A review of
-  2026-12-08 found that such a grid ran its tiles: the scene was told to the grid of the
-  moment alone. Six tests of `ConnectionTests.swift` hold the rule. On that date three
-  changes were made by hand, and each failed a test. One of them, a scene kept while it
-  is inactive, passed every test at first, and a test was then written for it.
+  background makes a grid that runs nothing until the scene is active again. A scene told
+  to the grid of the moment alone would leave such a grid running its tiles. Six tests of
+  `ConnectionTests.swift` hold the rule, one of them for a scene that is inactive. The rule
+  was last broken by hand on 2026-12-08.
 
   On a Mac the scene of the app is a single window (`Window` in
-  `apple/Iris/IrisApp.swift`), and on an iPhone a window group. The review found that a
-  group lets a person open a second window on a Mac. That window ran the connection of
-  the app again, which closed the grid that the first one showed, and one set of tiles
-  on screen served both. A window that was closed left a focused view or a playback
-  running. The documentation of SwiftUI says that people can open more than one window
-  from a group on macOS. It says that an app whose primary scene is a single window
-  quits when the window closes. `just apple-check` built the app with the scene and
-  passed with 951 tests of the viewer and 137 of the binding. No run opened the app with
-  it, so the one window on a screen and the quit are **unverified** (§10).
+  `apple/Iris/IrisApp.swift`), and on an iPhone a window group. The documentation of SwiftUI
+  says that people can open more than one window from a group on macOS. It says that an app
+  whose primary scene is a single window quits when the window closes. A second window
+  would run the connection of the app again, which closes the grid that the first one
+  shows, and one set of tiles on screen would serve both. A window of a group that is
+  closed would leave a focused view or a playback running. §3.26 records the app with the
+  single window: one window through each launch, and an app that ended as its window
+  closed. That run made no click and pressed no key, so a second window under either is
+  **unverified** (§10).
+
+  On a Mac the scene is told from whether the app is seen (§4, §3.26). `LiveGrid.Scene`
+  has an initializer for it: an app that is seen has an active scene, and one that is not
+  seen has a scene in the background. `GridSceneTests.swift` holds the mapping in two
+  tests, last broken by hand on 2026-12-11. The tests of the background in
+  `LiveGridTests.swift`, `GridSoundTests.swift`, `GridGroupTests.swift`, and
+  `ConnectionTests.swift` hold the rest, since a Mac reaches the same scene.
 - **The live views in the app** (§4, §6), `apple/Iris/CamerasView.swift`, `PictureView.swift`,
   and `PictureLayer.swift`. The grid draws a tile for each camera, and each tile hosts the
   layer of its view under the caption of its state. A tile tells the grid when it comes on
   screen and when it leaves. A tap focuses its camera, and the focused view has the way back.
   On an iPhone the root view hands each phase of the scene to the grid. On a Mac it hands
-  none, and a Mac app is not suspended. Which phases a Mac app is told of is **unverified**.
+  whether the app is seen (`apple/Iris/RootView.swift`). It reads the occlusion state of
+  the application as it appears, and again each time the application posts that the state
+  changed. Those two are its only inputs (§4). §3.26 measured the app in that state and the
+  first appearance of its window, and neither was seen on a screen (§10).
   No test draws these views.
 
   On 2026-11-29 the app ran on the test Mac and on an iPhone against the test daemon, built
@@ -2808,22 +3392,30 @@ states what the Swift tree holds and how it is built and checked.
     first reading after its return.
   - On the Mac a sign-out stopped every view, and the connection held no grid after it.
 
-  No person looked at the screen in these runs, and nothing was heard.
+  The screen was not looked at in these runs, and nothing was heard.
 - **The recording of a window** (§4, §6), `RecordingLoader` and `Recording` of
   `apple/IrisKit/Sources/IrisKit/Recording.swift`. The loader asks the daemon for the
   segments of a stream in a window, and the playlists. It asks for the events of the camera
-  page after page through the pages of the binding until the daemon has no more (§4). It
-  passes each answer through its check of the binding. It gives the selection a player is
-  handed and the timeline of the window, or the first refusal as a `Refusal`. A window in
-  which nothing was recorded is asked for no playlist and has no selection. The sound is
-  asked for with the main stream of a camera with sound, and a sound that does not arrive
-  leaves the picture to play alone, as in the Linux viewer (`crates/iris-gui/src/playback.rs`).
-  `RecordingTests.swift` covers each of these over a fetcher that answers by path and, for a
-  page after a cursor, by its query. They cover the order of the requests, the bearer, the
-  pages joined, a refusal of a later page, a page that repeats, each refusal, and what the
-  timeline maps through. On 2026-11-29 each rule was broken by hand in turn and a test failed
-  under each.
-  The model of playback holds the recording of its window.
+  page after page through the pages of the binding until the daemon has no more (§4). The
+  events are asked for beside the segments and the playlists, and joined before the
+  timeline is made. It passes each answer through its check of the binding. It gives the
+  selection a player is handed and the timeline of the window, or the refusal of the window
+  as a `Refusal`. That refusal is the first in the order of the segments, the events, and
+  the playlists, whichever arrived first. A window in which nothing was recorded is asked
+  for no playlist and has no selection. The sound is asked for with the main stream of a
+  camera with sound, and a sound that does not arrive leaves the picture to play alone, as
+  in the Linux viewer (`crates/iris-gui/src/playback.rs`). `RecordingTests.swift` covers
+  each of these over a fetcher that answers by path and, for a page after a cursor, by its
+  query. They cover the order of the segments and the playlists, that a playlist is asked
+  for while the events are fetched, and which refusal comes first. They cover the bearer,
+  the pages joined, a refusal of a later page, a page that repeats, each refusal, and what
+  the timeline maps through. On 2026-11-29 each rule was broken by hand in turn and a test
+  failed under each. On 2026-12-12 the load of a window was timed in a release build of the
+  package's tests, as the median of five loads. The fetcher was scripted to take 20 ms a
+  request, and the camera had sound. With the events asked for after the segments it took
+  111 ms for two requests for events and 318 ms for eleven. With the events beside the
+  segments it took 65 ms and 244 ms. The test that timed it was written for the measurement
+  and is not kept in the tree. The model of playback holds the recording of its window.
 - **The loader of the playlists** (§4), `PlaylistLoader` of
   `apple/IrisKit/Sources/IrisKit/PlaylistLoader.swift`, an `AVAssetResourceLoaderDelegate`.
   A player asks it for each playlist under the scheme `iris-playlist`, with the name of the
@@ -2853,7 +3445,7 @@ states what the Swift tree holds and how it is built and checked.
   gap. A player that failed is closed, and playback shows its failure. A touch on the
   timeline seeks to its time: to an event within five seconds of it, and in a gap to the
   next recorded instant. The player may land within half a second of the place, since a
-  seek to the very frame took up to two seconds (§3.10), and the playhead then shows where
+  seek to the very frame took up to 2.2 s (§3.10), and the playhead then shows where
   the player is. The tests cover each of these with a player whose place a test sets. On
   2026-11-29 each of these rules was broken by hand in turn and a test failed under each.
 
@@ -2865,8 +3457,8 @@ states what the Swift tree holds and how it is built and checked.
   playback that was left. The model gives the words a view shows about them: which mark is
   missing, that the out mark must be after the in mark, the length of the range, or the text
   of its refusal. A refused range cannot come from the marks of one window, which is a day
-  long at most, so its test sets the marks itself. On 2026-11-29 thirteen changes made by
-  hand in turn each failed a test.
+  long at most, so its test sets the marks itself. On 2026-11-29 each of these rules was
+  broken by hand in turn and a test failed under each.
 
   The player of the platform is `AVRecordedPlayer` of `RecordedPlayer.swift`: an `AVPlayer`
   and the `AVPlayerLayer` its picture is drawn in. It sets the loader as the delegate of its
@@ -2877,18 +3469,38 @@ states what the Swift tree holds and how it is built and checked.
   holds no playlist, which fails. One test hands a player the playlist of a recording whose
   media is at a host that does not exist. It requires another failure than that of a player
   handed none, so the player asked its loader. On 2026-11-29 each rule was broken by
-  hand in turn. One break at first left every test passing, a player that asks no loader,
-  and that test was added for it. No test plays media: §3.10 records a player that did.
+  hand in turn and a test failed under each. No test plays media: §3.10 records a player
+  that did.
 
   The grid holds the playback of the recordings of a camera while they are open
   (`LiveGrid.openRecordings(of:)`, `leaveRecordings()`). No live view runs meanwhile: the
   tiles and the focused view stop, and the sound of the focus is suspended. Leaving the
   recordings closes their playback and starts the live views that were shown. The
-  background pauses the playback, and a closed grid closes it, so a sign-out leaves no
-  player and no playlist. `LiveGridTests.swift` covers each of these over playbacks with a
-  player that records. On 2026-11-29 each rule was broken by hand in turn. One break at
-  first left every test passing, a pause that left the model saying it plays, and a test
-  was added for it.
+  background pauses the playback, and the model then says that it does not play. A closed
+  grid closes the playback, so a sign-out leaves no player and no playlist.
+  `LiveGridTests.swift` covers each of these over playbacks with a player that records. On
+  2026-11-29 each rule was broken by hand in turn and a test failed under each.
+
+  Playback that the scene paused plays again, and a window that arrives while the scene is
+  away is held (§4). The playback keeps two things (`Playback.pause()`, `Playback.resume()`,
+  `Playback.open()`). One is that the scene is away, from a pause of the scene in any phase
+  to the next `resume()`. The other is that a return plays: the scene paused a player that
+  played, or a window was held. A person who plays or pauses forgets that a return plays,
+  and playback that is left forgets both. A window that arrives while the scene is away is
+  ready, with its player opened and not played, and the model says that it does not play.
+  That is so whatever was shown before it: a window that played, one that a person paused,
+  one that was refused, failed, or recorded nothing, or none. A scene that is active while
+  the window is fetched is not away, and the window plays as it arrives. The grid tells the
+  playback of the scene (`LiveGrid.moved(to:)`), and pauses recordings as they are opened in
+  the background, so their first window is held (`LiveGrid.openRecordings(of:)`). Playback
+  whose picture floats through the background plays on and is told nothing. Playback whose
+  picture comes back there is paused by the scene, and plays again with it. A picture that
+  floated until recordings were opened was that of the playback or the focus that the
+  opening closes, and keeps nothing playing. A scene that is inactive plays nothing and
+  forgets nothing, and a return plays no player that plays already. `PlaybackTests.swift`
+  and `LiveGridTests.swift` hold these rules, which were last broken by hand on 2026-12-12.
+  §3.24 records a recording that played again by touch on a simulator, and §3.26 both rules
+  in the Mac app. §10 lists what a device leaves unknown.
 
   The connection makes the playback of a camera of its grid (`Connection.playback(of:)`):
   the loader of recordings at its origin with its bearer, and the player of the platform.
@@ -2914,37 +3526,32 @@ states what the Swift tree holds and how it is built and checked.
   message and for a file alike, and it ends one that is reset as a lost connection. So two
   tests hand the downloader the check of `iris-client` and an export that `iris-mp4`
   encoded: a body cut at a fragment ends early, and one cut inside a fragment is damaged.
-  On 2026-11-29 seventeen changes made by hand in turn each failed a test. Five passed at
-  first: tests were added for three, and two showed code that changed no answer, which was
-  removed. The downloader follows the rule of the transport. A head whose body is read for the
-  check and that carries a coding gives the check no message. A head that the check passes and
-  that carries a coding fails the download with `URLError(.cannotDecodeContentData)`, and no
-  file is kept. The check of the head runs first, so a coded head that the check refuses fails
-  with the check's refusal. Four tests hold it:
+  On 2026-11-29 each rule was broken by hand in turn and a test failed under each. The
+  downloader follows the rule of the transport for a content coding (§4). A head whose body is
+  read for the check and that carries a coding gives the check no message. A head that the
+  check passes and that carries a coding fails the download with
+  `URLError(.cannotDecodeContentData)`, and no file is kept. The check of the head runs first,
+  so a coded head that the check refuses fails with the check's refusal. Four tests hold it:
   `anExportInACodingNotAskedForFailsTheDownload` holds the failure of a download in a coding, and
   `aRefusedExportInACodingNotAskedForKeepsItsStatusWithoutItsMessage` holds the refusal with its
   status and no message. `anExportThatNamesTheIdentityCodingIsKeptInTheFile` holds the file kept
   for `identity`, and `aCodedHeadThatTheCheckRefusesFailsWithTheRefusalOfTheCheck` holds the
-  refusal of the check. On 2026-12-08 three changes were made by hand in turn. With the refusal
-  of a coded export removed, the first test failed. With the handling of a coded message removed,
-  the second test failed, with 50 decoded bytes handed to the check. The test of the coding put
-  before the check of the head: no test failed at first, the fourth test was added for it, and it
-  failed under that change. The 39 tests of `ExportDownloadTests.swift` passed.
+  refusal of the check. The rule was last broken by hand on 2026-12-08.
 - **The export of a range** (§4, §6), `Export` of
   `apple/IrisKit/Sources/IrisKit/Export.swift`. It asks for the main stream of its camera
   over a window, under the request, the check, and the file name of `iris-client`, and
   keeps the file once `check_export_file` passes it. It shows the bytes written, the file,
-  or the refusal. One export runs at a time. A cancel shows at once and stops the transfer,
-  and a transfer that ends after it sets nothing and keeps no file. An export that starts
-  removes the file of the one before, and clearing removes the file that is kept.
-  `ExportTests.swift` runs the model over a downloader that a test scripts, which runs the
-  two checks it is handed. The model of playback owns the export of its camera and starts
-  it over the marked range. A window that opens leaves it running, and leaving playback
-  clears it, so a sign-out keeps no file (`PlaybackTests.swift`, `ConnectionTests.swift`).
-  On 2026-11-29 each of 21 changes made by hand in turn failed a test or stopped the tests
-  from ending. `just apple-check` passed with 683 tests of the viewer and 104 of the
-  binding. §3.11 records an export downloaded through this code from the test daemon, on a
-  Mac.
+  or the refusal. A count of bytes that leaves the words of the progress as they are is not
+  set, so a view of the export is told once for each change of its words. One export runs
+  at a time. A cancel shows at once and stops the transfer, and a transfer that ends after
+  it sets nothing and keeps no file. An export that starts removes the file of the one
+  before, and clearing removes the file that is kept. `ExportTests.swift` runs the model
+  over a downloader that a test scripts, which runs the two checks it is handed. The model
+  of playback owns the export of its camera and starts it over the marked range. A window
+  that opens leaves it running, and leaving playback clears it, so a sign-out keeps no file
+  (`PlaybackTests.swift`, `ConnectionTests.swift`). On 2026-11-29 each rule was broken by
+  hand in turn, and each break failed a test or stopped the tests from ending. §3.11
+  records an export downloaded through this code from the test daemon, on a Mac.
 
   On 2026-11-29 `just mutants` ran on the Linux host over the six Rust files of the export:
   `export_file.rs` and `playback.rs` of `iris-client`, `export.rs`, `timeline.rs`, and
@@ -2973,12 +3580,11 @@ states what the Swift tree holds and how it is built and checked.
   ready and clears it when the window goes (`PlaybackTests.swift`), and the connection
   hands the strip its origin and its bearer (`ConnectionTests.swift`). The view draws the
   strip over the timeline, and a touch on a picture seeks to its time.
-  `ThumbnailBindingTests.swift` calls the three exports of the binding. On 2026-11-29 changes
-  were made by hand in turn: six to the binding, nine to the model, three to the image
-  maker, and two to the model of playback. Each failed a test or stopped the tests from
-  ending. `just apple-check` passed with 713 tests of the viewer and 111 of the binding.
-  §3.12 records the strip through this code from the test daemon, on a Mac. No test draws
-  the strip. §3.17 records it on a screen, and the fault of its width on a phone.
+  `ThumbnailBindingTests.swift` calls the three exports of the binding. On 2026-11-29 the
+  binding, the model, the image maker, and the model of playback were broken by hand in
+  turn, and each break failed a test or stopped the tests from ending. §3.12 records the
+  strip through this code from the test daemon, on a Mac. No test draws the strip. §3.17
+  records it on a screen, and the fault of its width on a phone.
 - **Keeping an event, and the event list** (§4, §6). The binding exports the request that
   keeps an event until a time or releases it, with its body, and the check of its answer
   (`crates/iris-ffi/src/events.rs`, `request.rs`). It exports the events of a timeline and
@@ -2989,18 +3595,19 @@ states what the Swift tree holds and how it is built and checked.
   (`TransportTests.swift`, whose fixture keeps the body of each request). The loader of a
   recording keeps an event and gives the recording with the event as the daemon answers it,
   its timeline rebuilt and the rest as it was (`RecordingTests.swift`). The model of
-  playback names the event at the playhead, the nearest within five seconds. It keeps that
+  playback names the event at the playhead, the nearest within five seconds. It holds that
+  event as a value that a reading of the player sets when it changes. It keeps that
   event for thirty days from the present, or releases it when it is kept, and the player
   goes on as it was. A refusal is shown and changes nothing, and goes with its window. An
   answer that arrives after its window went sets nothing (`PlaybackTests.swift`). The view
   names the event at the playhead with a button that keeps or releases it, and lists the
   events of the window: a touch on one seeks to it. An event shows the label of its kind,
-  and that it is kept (`EventRecord.words`, with a test). On 2026-11-29 changes were made by
-  hand in turn: eight to the binding, three to the transport, four to the loader, and eight
-  to the model. Each failed a test, once a change that did not build was written again.
-  `just apple-check` passed with 741 tests of the viewer and 120 of the binding. §3.13
-  records a keep and a release through this code. No test draws the row or the list. §3.17
-  records the row and the list on a screen.
+  and that it is kept (`EventRecord.words`, with a test). On 2026-11-29 the binding, the
+  transport, the loader, and the model were broken by hand in turn, and a test failed under
+  each break. §3.13 records a keep and a release through this code. No test draws the row or
+  the list. §3.17 records the row and the list on a screen. The row stands its parts side by
+  side where it has the room, and one under the other where it lacks it, as under large text
+  (`ViewThatFits`). §3.24 records both by touch on a simulator.
 - **The events of a window, page by page** (§3.20, §4). The rule is held by `EventCursor`,
   the order rule of a page (`Rule::EventsOutOfOrder`), and `EventPages`, in `types.rs`,
   `validate.rs`, and `pages.rs` of `crates/iris-client/src/api/`. The fuzz target
@@ -3009,32 +3616,24 @@ states what the Swift tree holds and how it is built and checked.
   playback view holds no limit. The binding exports `ApiOrigin::event_pages` and
   `EventPages` and no request or check of a single page (`crates/iris-ffi/src/events.rs`).
   `RecordingLoader` asks page after page (`Recording.swift`).
-  On 2026-12-07 changes were made by hand in turn to the order rule, to the pages, to the
-  transport, to the binding, and to the loader, and a test failed under each. On that date,
-  on Linux, `just mutants` ran over these files. Over `types.rs`, `request.rs`, `validate.rs`,
-  `error.rs`, and `answer.rs` of `crates/iris-client/src/api/` it tested 183 mutants: 154
-  caught, 29 unviable, none missed. Over `pages.rs` a first run tested 18 mutants and missed
-  one: the limit of a page, changed in the check of an answer alone. Near the most events of
-  a window, the check took a page longer than the request asked for. The request and the
-  check were given one computation, and a test was added that hands two events to the request
-  of one. After that, the run over `pages.rs` tested 20 mutants: 14 caught, 6 unviable, none
-  missed. A run over `crates/iris-transport/src/client.rs` and `crates/iris-ffi/src/events.rs`
-  tested 60 mutants and missed one: `reached_limit` of the binding answered false always, and
-  no test failed, since each test of the binding read it as false. A test was added that
-  answers full pages until the pages hold the most events of a window. The run after it missed
-  none and timed out on one mutant: an `answer` of the binding that takes nothing, under which
-  that test asked for pages without end. The test was given the number of pages that the limit
-  holds. The run after that tested 60 mutants: 39 caught, 21 unviable, none missed, and none
-  timed out.
-  On that date `just apple-check` passed with 849 tests of the viewer and 137 of the binding,
-  and on Linux `just check` and `just display-test` passed on the tree with the Linux viewer's
-  change. On that date `just apple-live` passed against the test daemon, from a test process
-  on a Mac. Its check of a recording loads a window of ten minutes through `RecordingLoader`,
-  so the loader read the events of that window through the pages from a daemon. The fourth
-  check of the live check read the 23,902 events of a day of a test camera through
-  `RecordingLoader`, over the pages of the binding and the Swift transport, in 13 requests.
-  Eleven pages were full, one was short, and one held no event. The bullet of the live check
-  (§11) records the rest.
+  The request and the check of a page share one computation of the limit of a page, and a test
+  hands two events to the request of one. Another test answers full pages until the pages hold
+  the most events of a window, for the number of pages that the limit holds. The rules were
+  last broken by hand on 2026-12-07, in the order rule, the pages, the transport, the binding,
+  and the loader. On that date, on Linux, `just mutants` ran over these files, and its last
+  runs missed no mutant. Over `types.rs`, `request.rs`, `validate.rs`, `error.rs`, and
+  `answer.rs` of `crates/iris-client/src/api/` it tested 183 mutants: 154 caught, 29 unviable.
+  Over `pages.rs` it tested 20 mutants: 14 caught, 6 unviable. Over
+  `crates/iris-transport/src/client.rs` and `crates/iris-ffi/src/events.rs` it tested 60
+  mutants: 39 caught, 21 unviable, and none timed out.
+  On that date, on Linux, `just check` and `just display-test` passed on the tree with the
+  Linux viewer's change. On that date `just apple-live` passed against the test daemon, from a
+  test process on a Mac. Its check of a recording loads a window of ten minutes through
+  `RecordingLoader`, so the loader read the events of that window through the pages from a
+  daemon. The fourth check of the live check read a day of more than 10,000 events of a test
+  camera through `RecordingLoader`, over the pages of the binding and the Swift transport. Its
+  pages were full but for the last two: one short, and one that held no event. The bullet of
+  the live check (§11) records the rest.
 - **The check of the Linux viewer's transport against a daemon** (§5). `iris-tools viewer-check`
   (`crates/iris-tools/src/viewer_check.rs`), which `just viewer-live` runs, sends five reads
   through `iris_transport::Client`, so each answer passes the check of `iris-client`. The reads are
@@ -3066,10 +3665,10 @@ states what the Swift tree holds and how it is built and checked.
   and two were on the Linux host of the daemon, over the loopback with no option. A run from the
   Mac without the option ended before any request, with the refusal of the origin as plain HTTP
   that is not the loopback (the policy of §4).
-  What the runs read. The events of the last day of a test camera numbered 23,968 to 24,294.
-  Reading them took 538 to 557 ms from the Mac and 336 to 372 ms on the Linux host. At 2000
-  events a page that is thirteen or fourteen requests, the last with no event; the command does not
-  count its requests. The camera list took 0 to 12 ms and the segments 0 to 4 ms. The playlist
+  What the runs read. The last day of a test camera held more than 10,000 events. Reading them
+  page after page took 538 to 557 ms from the Mac and 336 to 372 ms on the Linux host. The command
+  does not count its requests. The camera list took 0 to 12 ms and the segments 0 to 4 ms. The
+  playlist
   of the ten minutes held 302 or 303 fragments and took 2 to 75 ms. The keyframe was 935,072 or
   1,054,811 bytes and took 3 to 153 ms. Each time is one run of a debug build, and none is a
   benchmark.
@@ -3085,7 +3684,7 @@ states what the Swift tree holds and how it is built and checked.
     (`crates/iris-api/src/live.rs`), so such a time says nothing of a frame rate.
   - The export of a minute of the main stream was 64,784,783 to 65,650,972 bytes. It took 2953
     to 3241 ms from the Mac and 288 to 487 ms on the Linux host, with its scan and its check.
-  - The events of the last day numbered 22,184 to 22,852 and took 301 to 577 ms.
+  - The events of the last day, more than 10,000, took 301 to 577 ms.
   - Each time is one run of a debug build, and none is a benchmark.
   - The sink of the feed counts a sample only after the live decoder took the init segment of
     that feed (`LiveDecoder::decode` calls `DecoderConfig::parse`, and refuses a fragment before
@@ -3096,56 +3695,36 @@ states what the Swift tree holds and how it is built and checked.
     lines, the kinds of feed asked for, the sink over a fixture init segment and fragment, and
     the guard of the export's directory. The tests of `iris_client::export_file` hold a whole
     export, early ends, damage, edit lists, fragment limits, tick ranges, and fault texts.
-    `crates/iris-tools/tests/viewer_check.rs` runs the command as a process nine times: six with
-    no daemon, three against a fake on the loopback that lists one camera with nothing recorded,
-    no camera, or refuses the bearer. No test of the command holds a daemon with a recording: the
-    playlist, the keyframe, the feeds, and the export are held by the runs alone.
-  - A mutation run over the file before the feeds were added missed three mutants (`run` and
-    `checks` returning at once, and the test of an empty variable inverted), because no test ran
-    the command. The process tests fail under each of the three, made by hand on that date.
-  - On 2026-12-07, on Linux, `just mutants` went over `crates/iris-tools/src/viewer_check.rs`,
-    `crates/iris-tools/src/daemon.rs`, and `crates/iris-tools/src/apple/live.rs`, with the feeds
-    and the export in the command. It tested 72 mutants: 61 caught, 5 unviable, 6 missed. The six
-    were all in the part of the command that a daemon with a recording reaches: `check_export`,
-    `live_feed_check`, and `live_feeds` each returning at once. The test of the count of samples
-    in `live_feed_check` turned around; the test of a camera without sound in `live_feeds`
-    turned around. The comparison of the bytes an export reported with the length of its file
-    turned around. Two tests were added that call `check_export` on a file that is no export
-    and on a path that holds no file. The run after them tested 72 mutants: 62 caught, 5
-    unviable, 5 missed. No test of the tree holds the other five: the runs against a daemon do.
-    On 2026-12-07, on Linux, `just mutants` went over `crates/iris-tools/src/viewer_check.rs`,
-    `crates/iris-tools/src/daemon.rs`, and `crates/iris-tools/src/apple/live.rs` again, after
-    the command gained its lines of what each init segment configured. It tested 103 mutants:
-    91 caught, 8 unviable, 4 missed, none timed out. The four missed are among the five that the
-    run before it missed: the comparison of the sample count in `live_feed_check`, `live_feeds`
-    replaced by success, the negation in `live_feeds`, and the comparison in `checks`. The fifth
-    of the run before, `live_feed_check` replaced by success, cannot be built, since the function
-    returns a configuration. The rules of the configuration left no mutant missed.
+    `crates/iris-tools/tests/viewer_check.rs` runs the command as a process: with no daemon, at an
+    origin that is refused or that nothing answers, and against a fake on the loopback. The fake
+    lists one camera with nothing recorded, lists no camera, refuses the bearer, or answers nothing.
+    No test of the command holds a daemon with a recording: the playlist, the keyframe, the feeds,
+    and the export are held by the runs alone. The process tests fail under `run` or `checks`
+    returning at once, and under the test of an empty variable inverted.
+  - On 2026-12-07, on Linux, `just mutants` went four times over
+    `crates/iris-tools/src/viewer_check.rs` and the files beside it, as the command gained its
+    parts:
 
-    On 2026-12-07, on Linux, `just mutants` went over
-    `crates/iris-tools/src/viewer_check.rs`, `crates/iris-tools/src/daemon.rs`,
-    `crates/iris-tools/src/apple/live.rs`, and `crates/iris-tools/src/secret.rs` after the five
-    repairs of the review. It tested 120 mutants: 106 caught, 10 unviable, 4 missed, none
-    timed out. Three of the missed are those the runs against a daemon hold: `live_feeds` replaced
-    by success, the negation in `live_feeds`, and the comparison in `checks`. The comparison of the
-    sample count, missed before, was caught, since it moved into `LiveFeedSink::configured_after`,
-    which a unit test holds. The fourth was the guard `!value.is_empty()` of `password_from_env`
-    replaced by `true`: no test held that an empty password is refused, because the function read
-    the environment itself. The repair made `password_from_env` read through `password_checked`;
-    with the guard set to `true` by hand, `an_empty_password_is_refused` failed.
+    | Files beside `viewer_check.rs` | The command | Mutants | Caught | Unviable | Missed |
+    |---|---|---|---|---|---|
+    | `crates/iris-tools/src/daemon.rs`, `crates/iris-tools/src/apple/live.rs` | with the feeds and the export | 72 | 62 | 5 | 5 |
+    | `crates/iris-tools/src/daemon.rs`, `crates/iris-tools/src/apple/live.rs` | with its lines of what each init segment configured | 103 | 91 | 8 | 4 |
+    | `crates/iris-tools/src/daemon.rs`, `crates/iris-tools/src/apple/live.rs`, `crates/iris-tools/src/secret.rs` | with the sink, the export, and the signals as they are told below | 120 | 106 | 10 | 4 |
+    | `crates/iris-tools/src/secret.rs`, `crates/iris-transport/src/client.rs`, `crates/iris-transport/src/export.rs` | with no origin in a failure | 182 | 141 | 36 | 5 |
 
-    On 2026-12-07, on Linux, `just mutants` went over
-    `crates/iris-tools/src/viewer_check.rs`, `crates/iris-tools/src/secret.rs`,
-    `crates/iris-transport/src/client.rs`, and `crates/iris-transport/src/export.rs`, after the
-    repairs that keep the origin out of a failure. It tested 182 mutants: 141 caught, 36
-    unviable, 5 missed, none timed out. `secret.rs` and `export.rs` had none missed. Three of
-    the missed are those of `viewer_check.rs` that the runs against a daemon hold. Two were in
-    `client.rs`: the `Debug` of `ClientError`, and the `Debug` of the text of its sources, each
-    replaced by one that writes nothing. The test of that `Debug` asserted only that it holds no
-    address, which an empty text satisfies. Four tests hold what each variant shows: its name,
-    its call, and the text of its source, as in
-    `Transport { call: Cameras, source: error sending request }`. With each of the two changes
-    made by hand, the four tests failed. `cargo test -p iris-transport` passed with 187 and 7.
+    None of the last three runs timed out. Three mutants of `viewer_check.rs` stay missed, in the
+    part that a daemon with a recording reaches: `live_feeds` replaced by success, the negation in
+    `live_feeds`, and the comparison in `checks`. The runs against a daemon hold them. Each other
+    miss has a test. Two tests call `check_export` on a file that is no export and on a path that
+    holds no file. The comparison of the sample count is in `LiveFeedSink::configured_after`, which
+    a unit test holds. `live_feed_check` replaced by success does not build, since the function
+    returns a configuration. `password_from_env` reads through `password_checked`, and
+    `an_empty_password_is_refused` holds its guard. The last run missed two mutants of `client.rs`:
+    the `Debug` of `ClientError`, and the `Debug` of the text of its sources, each replaced by one
+    that writes nothing. Four tests hold what each variant shows: its name, its call, and the text
+    of its source, as in `Transport { call: Cameras, source: error sending request }`. They fail
+    under each of the two, made by hand. `secret.rs` and `export.rs` had no mutant missed, and
+    neither had the rules of the configuration.
 
   On 2026-12-07 the command with these lines ran against the test daemon three times. Once it
   ran from a Mac over plain HTTP at a private address with `--allow-insecure-http`, and twice it
@@ -3155,87 +3734,84 @@ states what the Swift tree holds and how it is built and checked.
   the sample rate, and the channel that the run of 2026-11-15 gave and that the live check of
   the Apple viewer printed. In those three runs thirty samples of the sub stream took 55 to 707
   ms, of the main stream 3 to 58 ms, and of the sound 358 to 475 ms. The export was 65,193,948
-  to 65,478,772 bytes; it took 3257 ms from the Mac, and 243 and 308 ms on the Linux host. On
-  that date changes were made by hand in turn: a picture of no size passed, an equal picture
-  called smaller, and the sink keeping no configuration; a test failed under each. The unit
+  to 65,478,772 bytes; it took 3257 ms from the Mac, and 243 and 308 ms on the Linux host. The
+  rules of the configuration were last broken by hand on that date. The unit
   tests of the file hold the three faults that a parsed configuration can have: a picture of no
   size, and the two of a kind that does not match. They hold the words of a picture and of a
   sound, the comparison of the two pictures, and that the sink gives the configuration of its
   init segment and none after a reset. No test reaches the arm for a configuration of an unknown
   kind: the enum is non-exhaustive, and no public function makes such a value.
 
-  On 2026-12-07 a review of the command found five defects, each seen before its repair. A
-  variable of the environment whose value is not UTF-8 was printed whole in the failure. With
-  `IRISD_TOKEN` set to a sentinel text and one byte that is not UTF-8, the failure text held the
-  sentinel. The cause was the standard error of a variable that is not Unicode, which displays the
-  value. The command reads both variables through `secret::from_env`
-  (`crates/iris-tools/src/secret.rs`), whose failures name the variable and never its value; the
-  same run then printed `environment variable IRISD_TOKEN is not valid UTF-8`. The soak sampler
-  read the token that `--token-env` names by the same standard call
-  (`crates/iris-tools/src/sample.rs`); it reads the token through `secret::from_env` as well, and
-  no test of the tree reaches that place. The sink of the live feed check kept a configuration
-  only while its count was zero, and a reset cleared the configuration and not the count. A feed
-  whose session started again could reach thirty samples with no configuration and fail, and a
-  second init segment left the first configuration with samples counted after the second. The sink
-  holds the configuration of the last init segment and counts the samples since it, under one
-  lock. An init segment sets the configuration and sets the count to zero, a reset clears both,
-  and the check takes the configuration together with the count
-  (`LiveFeedSink::configured_after`). The export was asked for when the last segment began at or
-  before the start of the minute, whatever its end. A last segment that ended inside the minute
-  gave an export of less than a minute under a line that said a minute. It is asked for only when
-  the last segment also ends at or after the end of the minute. The line of a run that asks for no
-  export said that the last two minutes were not recorded whole. The command does not know: two
-  segments can hold the minute between them. It says `the last segment does not hold the minute of
-  the export: no export was asked for`. A run interrupted during its export left its private
-  directory: on that date SIGINT during the export against the test daemon left a directory of
-  mode 700 with a temporary file of 9,884 KiB. The command waits for SIGINT and SIGTERM beside its
-  checks and ends with `viewer-check: interrupted` and a failure status; ending the checks drops
-  the directory's guard, which removes it. After the repair, on that date, SIGINT with 9,320 KiB
-  written and SIGTERM with 10,292 KiB written each ended the run so, and no directory was left. A
-  signal that cannot be caught, and a panic in a build that aborts on a panic (the release profile
-  of the workspace), still leave the directory. Tests: the unit tests of `secret.rs` and of the
-  command hold the text of a variable that is not UTF-8 without its value. They hold the sink's
-  count and configuration across a second init segment and a reset, the two ends of the last
-  segment against the window, and the line of a skipped export. They hold the mode 0700 of the
-  directory. Four process tests hold a bearer and an origin that are not UTF-8 (neither is
-  printed) and a run that SIGINT or SIGTERM ends. It exits with a failure status and not by the
-  signal, and prints `viewer-check: interrupted`. Their fake daemon answers nothing, so they do
-  not reach the directory, whose removal at a signal is held by the runs against the test daemon
-  alone. The crate's tests were 821 unit tests and 13 process tests of the command. On that date
-  five changes were made by hand, and a test failed under each. The changes were a reset that kept
-  the count; `configured_after` asking one sample more; an export that ends at the end of the
-  window refused; SIGTERM not handled; the bearer read by the standard call. After the repairs, on
-  that date, the command ran against the test daemon three times. Once it ran from a Mac over
-  plain HTTP at a private address with `--allow-insecure-http`, and twice it ran on the Linux host
-  of the daemon over the loopback. Every check passed each time and nothing was left behind.
-  Thirty samples of the sub stream took 2 to 365 ms, of the main stream 270 to 818 ms, and of the
-  sound 441 to 460 ms. The export was 54,915,928 to 56,561,402 bytes; it took 2775 ms from the
-  Mac, and 266 and 310 ms on the Linux host.
+  The command prints no value of the environment. It reads both variables through
+  `secret::from_env` (`crates/iris-tools/src/secret.rs`), whose failures name the variable and
+  never its value. The standard error of a variable that is not Unicode displays the value. On
+  2026-12-07, with `IRISD_TOKEN` set to a sentinel text and one byte that is not UTF-8, a failure
+  read by the standard call held the sentinel. The same run through `secret::from_env` printed
+  `environment variable IRISD_TOKEN is not valid UTF-8`. The soak sampler reads the token that
+  `--token-env` names through `secret::from_env` as well (`crates/iris-tools/src/sample.rs`), and
+  no test of the tree reaches that place.
 
-  On 2026-12-07 a review of the Apple live check found that a failure text could hold the origin,
-  and an experiment showed it in both tools. With `IRISD_API` naming a port of the loopback where
-  nothing listened and a sentinel bearer, `iris-tools viewer-check` printed the origin once. The
-  text was `error sending request for url (...)`: the text of `reqwest::Error` holds the URL of its
-  request. `just apple-live` printed it five times, once per check: the `userInfo` of a `URLError`
-  holds the URL. The bearer was in neither output. Both tools state that neither value is printed.
-  A second way was found in the same work: the client library's refusal of plain HTTP,
-  `OriginError::PlainHttp` (`crates/iris-client/src/origin.rs`), names the host on purpose, for a
-  viewer. With `IRISD_API` set to `http://192.0.2.1:8080`, `viewer-check` printed `refusing plain
-  HTTP to 192.0.2.1: ...` and `just apple-live` printed that text five times. The library's text is
-  unchanged. The repair in `crates/iris-transport`: every `reqwest::Error` kept as a source passes
-  through `without_url()` first, in `Client::send` (`ClientError::Transport`), in
-  `read_body_limited` (`ClientError::Read`), and in the read of an export's body
-  (`ExportError::Read`). `ClientError` has a `Debug` written by hand that shows each source by its
-  text, because the `Debug` of the connect error under a `reqwest::Error` names the socket address.
-  In the version of reqwest that the lockfile holds, an error of a body read carries no URL. The
-  tests `an_answer_that_ends_early_names_no_url` and `an_export_cut_short_names_no_url` passed
-  before the repair, and no test fails when either of those two `without_url()` calls is removed;
-  the calls keep the rule against a later version. An error of the live feed's connection names no
-  URL either (`a_feed_that_cannot_connect_names_no_url`; no code changed in `feed.rs`). The Linux
-  viewer prints the same chain of a failure (`failure_text` of `crates/iris-gui`), so its messages
-  hold no URL of a request either. On 2026-12-07 `just check` passed on Linux with this change.
+  The sink of the live feed check holds the configuration of the last init segment and counts the
+  samples since it, under one lock. An init segment sets the configuration and sets the count to
+  zero, a reset clears both, and the check takes the configuration together with the count
+  (`LiveFeedSink::configured_after`). So a feed whose session starts again cannot reach thirty
+  samples with no configuration, and no sample after a second init segment counts under the
+  first.
 
-  The repair in the command gives the refusal of plain HTTP as a fixed text through `origin_of` in
+  The export is asked for only when the last segment begins at or before the start of the minute
+  and ends at or after its end. A last segment that ends inside the minute would give an export
+  of less than a minute under a line that says a minute. A run that asks for no export says `the
+  last segment does not hold the minute of the export: no export was asked for`. The command does
+  not know whether the minute was recorded whole: two segments can hold it between them.
+
+  The command waits for SIGINT and SIGTERM beside its checks and ends with
+  `viewer-check: interrupted` and a failure status. Ending the checks drops the guard of the
+  private directory, which removes it. On 2026-12-07 a command without that wait, interrupted by
+  SIGINT during the export against the test daemon, left a directory of mode 700 with a
+  temporary file of 9,884 KiB. With the wait, SIGINT with 9,320 KiB written and SIGTERM with
+  10,292 KiB written each ended the run so, and no directory was left. A signal that cannot be
+  caught, and a panic in a build that aborts on a panic (the release profile of the workspace),
+  still leave the directory.
+
+  Tests: the unit tests of `secret.rs` and of the command hold the text of a variable that is not
+  UTF-8 without its value. They hold the sink's count and configuration across a second init
+  segment and a reset, the two ends of the last segment against the window, and the line of a
+  skipped export. They hold the mode 0700 of the directory. Four process tests hold a bearer and
+  an origin that are not UTF-8 (neither is printed) and a run that SIGINT or SIGTERM ends. It
+  exits with a failure status and not by the signal, and prints `viewer-check: interrupted`. Their
+  fake daemon answers nothing, so they do not reach the directory, whose removal at a signal is
+  held by the runs against the test daemon alone. These rules were last broken by hand on
+  2026-12-07. On that date, with them, the command ran against the test daemon three times. Once
+  it ran from a Mac over plain HTTP at a private address with `--allow-insecure-http`, and twice
+  it ran on the Linux host of the daemon over the loopback. Every check passed each time and
+  nothing was left behind. Thirty samples of the sub stream took 2 to 365 ms, of the main stream
+  270 to 818 ms, and of the sound 441 to 460 ms. The export was 54,915,928 to 56,561,402 bytes; it
+  took 2775 ms from the Mac, and 266 and 310 ms on the Linux host.
+
+  A failure of the command holds no origin, no host, and no bearer. Two things put an origin in
+  the text of a failure. The text of `reqwest::Error` holds the URL of its request (`error sending
+  request for url (...)`), as the `userInfo` of a `URLError` does in Swift. The client library's
+  refusal of plain HTTP, `OriginError::PlainHttp` (`crates/iris-client/src/origin.rs`), names the
+  host on purpose, for a viewer, and its text is unchanged. On 2026-12-07 both were seen in
+  tools that kept such a text. With `IRISD_API` naming a port of the loopback where nothing
+  listened and a sentinel bearer, `iris-tools viewer-check` printed the origin once, and
+  `just apple-live` printed it five times, once per check. With `IRISD_API` set to
+  `http://192.0.2.1:8080`, `viewer-check` printed `refusing plain HTTP to 192.0.2.1: ...` and
+  `just apple-live` printed that text five times. The bearer was in neither output.
+
+  In `crates/iris-transport`, every `reqwest::Error` kept as a source passes through
+  `without_url()` first: in `Client::send` (`ClientError::Transport`), in `read_body_limited`
+  (`ClientError::Read`), and in the read of an export's body (`ExportError::Read`). `ClientError`
+  has a `Debug` written by hand that shows each source by its text, because the `Debug` of the
+  connect error under a `reqwest::Error` names the socket address. In the version of reqwest that
+  the lockfile holds, an error of a body read carries no URL. So the tests
+  `an_answer_that_ends_early_names_no_url` and `an_export_cut_short_names_no_url` pass without
+  either of those two `without_url()` calls; the calls keep the rule against a later version. An
+  error of the live feed's connection names no URL either
+  (`a_feed_that_cannot_connect_names_no_url`). The Linux viewer prints the same chain of a failure
+  (`failure_text` of `crates/iris-gui`), so its messages hold no URL of a request either.
+
+  The command gives the refusal of plain HTTP as a fixed text through `origin_of` in
   `crates/iris-tools/src/viewer_check.rs`. The text is `refusing plain HTTP to the host that
   IRISD_API names: the bearer token and video would cross the network unencrypted`. Every other
   refusal of an origin stays as the library gives it, with its sources. A test goes over six
@@ -3245,31 +3821,25 @@ states what the Swift tree holds and how it is built and checked.
   which named the subject of the certificate (`"other.example" certificate is not trusted`).
   A daemon's certificate usually names its host, so a failure of a TLS handshake can name the host.
   The transport removes the URL alone. What the failure names for a certificate that is trusted and
-  made for another name is unverified. After the repair, on 2026-12-07, the built command printed
-  no origin, host, or bearer in four runs. The runs were a port of the loopback where nothing
-  listened, the host of the test daemon at a port where nothing listened, a name that does not
-  resolve, and `http://192.0.2.1:8080`. The first printed `listing the cameras`,
-  `error sending request`, `client error (Connect)`, `tcp connect error`, and
-  `Connection refused`. The second held neither the host nor the bearer in any line, and the fourth
-  printed the fixed text of the plain-HTTP refusal. Tests:
-  `a_request_that_does_not_travel_names_no_url` of the transport, the five unit tests of
-  `origin_of`, and the process tests `a_daemon_that_cannot_be_reached_names_no_origin` and
-  `a_refused_plain_http_origin_names_no_host`. Changes made by hand on that date, each of which
-  failed a test, were `Client::send` keeping the URL and the `Debug` of a transport failure showing
-  the `Debug` of its source. `origin_of` without its arm for plain HTTP failed a test too. The
-  crates' tests were 830 unit tests and 15 process tests of the command in `iris-tools`, and 183
-  and 7 in `iris-transport`. The command then ran against the test daemon from a Mac and every
-  check passed. Thirty samples of the sub stream took 77 ms, of the main stream 67 ms, of the sound
-  476 ms, and an export of 60,520,691 bytes took 3297 ms. `password_from_env` of
-  `crates/iris-tools/src/secret.rs` reads through the pure function `password_checked`, as
-  `from_env` reads through `checked`. Four tests hold its four outcomes, among them that an empty
-  password is refused.
+  made for another name is unverified. On 2026-12-07 the built command printed no origin, host, or
+  bearer in four runs. The runs were a port of the loopback where nothing listened, the host of
+  the test daemon at a port where nothing listened, a name that does not resolve, and
+  `http://192.0.2.1:8080`. The first printed `listing the cameras`, `error sending request`,
+  `client error (Connect)`, `tcp connect error`, and `Connection refused`. The second held neither
+  the host nor the bearer in any line, and the fourth printed the fixed text of the plain-HTTP
+  refusal. Tests: `a_request_that_does_not_travel_names_no_url` of the transport, the unit tests
+  of `origin_of`, and the process tests `a_daemon_that_cannot_be_reached_names_no_origin` and
+  `a_refused_plain_http_origin_names_no_host`. The rules were last broken by hand on that date.
+  The command then ran against the test daemon from a Mac and every check passed. Thirty samples
+  of the sub stream took 77 ms, of the main stream 67 ms, of the sound 476 ms, and an export of
+  60,520,691 bytes took 3297 ms. `password_from_env` of `crates/iris-tools/src/secret.rs` reads
+  through the pure function `password_checked`, as `from_env` reads through `checked`. Four tests
+  hold its four outcomes, among them that an empty password is refused.
 
   `viewer-check` takes `--live-gaps SECONDS` (the runs of §3.21): `Gaps` notes each message of a
   sink, the first message of a session has no gap, and a gap across two sessions is not counted.
-  Eleven unit tests and one process test hold it (zero seconds is refused before any request).
-  Changes made by hand on 2026-12-07 each failed a test: a session's start keeping the instant of
-  the message before it; the last gap kept in place of the largest; a message noted twice. The runs
+  Unit tests and one process test hold it (zero seconds is refused before any request). Its rules
+  were last broken by hand on 2026-12-07. The runs
   of §3.21 are its runs against a daemon; each passed the whole check, with exports of 58,179,486
   bytes from a Mac and 59,287,883 bytes on the daemon's machine. On 2026-12-07, on Linux, `just
   mutants` went over `crates/iris-tools/src/viewer_check.rs` after the option: 100 mutants, 85
@@ -3341,9 +3911,8 @@ states what the Swift tree holds and how it is built and checked.
   RFC 5737. A daemon with provisioning enabled refuses the removal of the configured camera with
   409, and the removal of a camera that does not exist with 404. The daemon refuses the stream
   lookup before it contacts anything. Before the five calls and after them the camera list holds
-  the one configured camera, not marked as provisioned. The test was written without a build, since
-  `irisd` does not build on macOS. On 2026-12-08, on Linux, it compiled as written, `cargo clippy`
-  found nothing in `irisd`, and it passed three times in a row, in 0.24 to 0.27 s. The six tests of
+  the one configured camera, not marked as provisioned. On 2026-12-08, on Linux, the test passed
+  three times in a row, in 0.24 to 0.27 s. The six tests of
   the file passed together in 15.28 s. On that date four changes were made by hand to the daemon,
   one at a time, each undone after, and the test failed under each at the step of its call. With
   404 in place of the 403, the add failed as `(404, Some("not found"))`. With a removal that
@@ -3364,9 +3933,9 @@ states what the Swift tree holds and how it is built and checked.
   finds the event kept until that time. It releases it (`Retention::Release`), and the answer
   and the list after show it not kept. It keeps an event that does not exist and requires the
   daemon's refusal as an error of the transport: 404 and `not found`. It stops the daemon on
-  SIGTERM. The test passed without a source change: the request that `iris-client` builds, the
-  check of its answer, the transport, and the daemon's route agree. The daemon started on a
-  catalog that held an event before its first start. On 2026-12-07, on Linux, the three tests of
+  SIGTERM. So the request that `iris-client` builds, the check of its answer, the transport, and
+  the daemon's route agree, and the daemon starts on a catalog that held an event before its
+  first start. On 2026-12-07, on Linux, the three tests of
   the file passed three times in a row, in 4.55 to 4.57 s. On that date changes were made by hand
   in `iris-client`, and the test failed under two. With the retain request sent to another path,
   the keeping failed with the daemon's 404. With the time of the body under another member name,
@@ -3391,11 +3960,10 @@ states what the Swift tree holds and how it is built and checked.
   of the main stream, which is a focused one, offers Picture in Picture, and a tile of the
   grid offers none (`ConnectionTests.swift`). The grid brings the picture of the focus back
   when the focus is left, when the recordings open, and when it closes
-  (`LiveGridTests.swift`). A button of the focused view and of the playback view floats the
-  picture or brings it back. On 2026-11-29 thirteen changes made by hand in turn each failed
-  a test. `just apple-check` passed with 765 tests of the viewer and 120 of the binding.
-  §3.14 records the flow through this code on a Mac, and on an iPhone by code and by touch.
-  No test of the tree starts Picture in Picture of the system.
+  (`LiveGridTests.swift`). A button of the focused view and of the playback view floats the picture
+  or brings it back. On 2026-11-29 each rule was broken by hand in turn and a test failed under
+  each. §3.14 records the flow through this code on a Mac, and on an iPhone by code and by touch. No
+  test of the tree starts Picture in Picture of the system.
 
   For an iPhone the app has the audio background mode (`apple/Iris/Info.plist`). The audio
   of the device has two kinds of holder. One is a sound that plays. The other is a view that
@@ -3406,21 +3974,16 @@ states what the Swift tree holds and how it is built and checked.
   view when its picture floats or comes back. The grid opens the picture of a view that it
   focuses and closes it when the focus is left. A focused view whose picture floats runs
   while the scene is in the background, a picture that comes back there stops it, and
-  playback whose picture floats is not paused there. On 2026-11-30 eighteen changes made by
-  hand in turn each failed a test, once one that did not build was written again. One test
-  written for the last rule passed before the rule did, over a playback that never played,
-  and was written again over one that plays. `just apple-check` passed with 801 tests of the
-  viewer and 124 of the binding. §3.14 records the flow of the focused view through this
-  code on an iPhone.
+  playback whose picture floats is not paused there. On 2026-11-30 each of these rules was broken by
+  hand in turn and a test failed under each. The test of the last rule runs over a playback that
+  plays. §3.14 records the flow of the focused view through this code on an iPhone.
 
   Playback whose picture comes back while the scene is in the background is paused
-  (`LiveGrid.swift`). The grid hears of the change from the picture of the playback that
-  it holds, until it leaves, replaces, or closes that playback. A review of 2026-12-08
-  found that nothing paused such playback, while a focused view in the same place was
-  stopped. Three tests of `LiveGridTests.swift` hold the rule, and five changes made by
-  hand on that date each failed a test. `just apple-check` passed with 945 tests of the
-  viewer and 137 of the binding. What the system does to the player when a person closes
-  its floating picture there is **unverified** (§10).
+  (`LiveGrid.swift`), as a focused view in the same place is stopped. The grid hears of the change
+  from the picture of the playback that it holds, until it leaves, replaces, or closes that
+  playback. Three tests of `LiveGridTests.swift` hold the rule, which was last broken by hand on
+  2026-12-08. What the system does to the player when a person closes its floating picture there is
+  **unverified** (§10).
 - **The search for cameras** (§4), `Discovery` of
   `apple/IrisKit/Sources/IrisKit/Discovery.swift`. The binding exports the request of a
   discovery probe and the check of its answer (`crates/iris-ffi/src/provisioning.rs`), and
@@ -3430,11 +3993,9 @@ states what the Swift tree holds and how it is built and checked.
   `DiscoveryTests.swift` runs it over a daemon that a test scripts, and the connection
   hands it its origin and its bearer (`ConnectionTests.swift`). A button of the camera
   list opens a sheet that searches and lists each device by the label of `iris-client`. A
-  touch on a device opens the form that adds it. On 2026-11-29 and 2026-11-30 changes were made by
-  hand in turn, three to the binding and four to the model, and each failed a test.
-  `just apple-check` passed with 776 tests of the viewer and 124 of the binding. §3.15
-  records a search through this code. No test draws the sheet, and §3.17 records it on a
-  screen.
+  touch on a device opens the form that adds it. On 2026-11-29 and 2026-11-30 the binding and the
+  model were broken by hand in turn, and a test failed under each break. §3.15 records a search
+  through this code. No test draws the sheet, and §3.17 records it on a screen.
 - **Adding and removing a camera** (§3.16, §4). The rules of the form are `iris_client::forms`
   (`crates/iris-client/src/forms.rs`), and the Linux viewer takes them from there. Its tests cover
   each required field, the id, the two stream URLs, the streams to record, and the event sources.
@@ -3451,65 +4012,48 @@ states what the Swift tree holds and how it is built and checked.
   was typed. A form that is busy starts no other request. `AddCameraTests.swift` runs the
   form over a daemon that a test scripts, and searches each printed text of the form for a
   sentinel password. The connection hands out the form and removes a camera
-  (`ConnectionTests.swift`). A removal lists the cameras again, and the views of the list
-  before close with their grid. A refused removal leaves the list as it is. The list after
-  a removal, like the one after a camera is added, counts as an attempt, so a list that
-  began before it sets no phase. On 2026-12-06 the count was taken out by hand and a test
-  failed. A removal lists the cameras again only when no attempt and no sign-out followed its
-  request.
-  On 2026-12-07 a review of `Connection.swift` and `KeychainStore.swift` found two defects by
-  reading. A test was written for each first, and each failed before its repair. `resume()` read
-  the saved bearer and dropped the error of a Keychain that refused, so a launch showed the
-  empty form with no word. The test `aKeychainThatRefusesAReadAtLaunchIsShown` showed
-  `.signedOut` where it expects the refusal of the Keychain. `resume()` shows that refusal, as
-  `connect` shows a refused save, counts an attempt, and sends nothing. It still does nothing
-  when no origin is remembered, when the remembered text is no origin, and when no bearer is
-  saved. `remove(_:)` listed the cameras again whatever followed its request. With a sign-out
-  that the Keychain refused while the removal waited, the list covered the refusal: the test
-  `aSignOutThatTheKeychainRefusesStaysShownAfterARemoval` showed the camera list and a third
-  request.
+  (`ConnectionTests.swift`). A removal lists the cameras again, as a refresh (the entry of the order
+  of the tiles, below). The list stays until the daemon answers, and the views of the list before
+  close with their grid. A refused removal leaves the list as it is. The list after a removal, like
+  the one after a camera is added, counts as an attempt, so a list that began before it sets no
+  phase. A test holds the count, which was taken out by hand on 2026-12-06. A removal lists the
+  cameras again only when no attempt and no sign-out followed its request. So a sign-out that the
+  Keychain refused while the removal waited stays shown, and no third request is sent
+  (`aSignOutThatTheKeychainRefusesStaysShownAfterARemoval`).
 
-  Rules that held and had no test were given one each. A typed bearer is saved and its origin
-  remembered before the daemon answers, so both stay after a 401 and after a request that times
-  out. A typed bearer replaces the one saved for its origin even when the daemon refuses it,
-  which is the rule of §4 as decided; the test records it and does not judge it. Two spellings
-  of one origin, `HTTPS://NVR.example:443` and `https://nvr.example`, share a bearer in the
-  store. Changes made by hand on 2026-12-07 each failed a test. They were `resume()` dropping
-  the error, a refused read that shows nothing, `remove` listing whatever followed, and
-  `connect` saving the bearer and the origin only once the list answered; three tests failed
-  under `connect`. On 2026-12-07 `swift test` passed with 909 tests of the viewer and 137 of
-  the binding, and `just apple-check` passed.
+  `resume()` reads the saved bearer at a launch. It shows the refusal of a Keychain that refuses the
+  read, as `connect` shows a refused save, counts an attempt, and sends nothing
+  (`aKeychainThatRefusesAReadAtLaunchIsShown`). It does nothing when no origin is remembered, when
+  the remembered text is no origin, and when no bearer is saved. Three more rules of the connection
+  have a test each. A typed bearer is saved and its origin remembered before the daemon answers, so
+  both stay after a 401 and after a request that times out. A typed bearer replaces the one saved
+  for its origin even when the daemon refuses it, which is the rule of §4. Two spellings of one
+  origin, `HTTPS://NVR.example:443` and `https://nvr.example`, share a bearer in the store. The
+  rules of these two paragraphs were last broken by hand on 2026-12-07.
+
   `TransportTests.swift` sends the removal to a fixture as `DELETE` (§3.16).
-  `apple/Iris/DiscoveryView.swift` opens `AddCameraView.swift` for a found device or for a
-  typed stream URL. The focused view of a camera that the API added has a button that
-  removes it after a question. On 2026-11-30 changes were made by hand in turn: seventeen
-  to the rules of the form, fourteen to the binding, and thirty-five to the Swift. Each
-  failed a test, or hung the suite where a busy form went on, with two exceptions. One
-  change to the binding could alter no outcome. One to the connection passed until a test
-  told the origin that was asked from the text of the origin field. `just apple-check`
-  passed with 835 tests of the viewer and 134 of the binding. No test draws the form or
-  the question.
-  §3.16 records a search, two lookups, a refused add, an add, and a removal through this
-  code on the test daemon, and §3.17 the form on a screen. After that look the form says
-  when its origin is plain HTTP, since the password then crosses the network unencrypted
-  (`AddCamera.sendsPasswordUnencrypted`, with a test of each scheme). What a request says
-  is at the foot of the form, and the port has a label. A change by hand that made the form
-  always say so failed a test. `just apple-check` passed with 837 tests of the viewer and
-  134 of the binding. §3.16 also records a lookup over HTTPS that the daemon refused and
-  the lookup over HTTP that followed it, and §3.17 the question before a removal on an
-  iPhone.
-  On that date, on Linux, `just mutants` ran over `forms.rs` of `iris-client` and over
-  `provisioning.rs` and `error.rs` of `iris-ffi`. A first run missed two of 52 mutants,
-  both where a lookup reads the host of a typed URL. One was a check of an empty host
-  name, which no parsed URL reaches, and it was removed. The other got a test. The run
-  after it tested 50 mutants: 36 caught, 14 unviable, none missed.
-  Both forms name a typed stream URL whose host the daemon's host rule refuses
-  (`iris_core::config::is_valid_host`), and no request is made for it. Such a host has
-  letters outside ASCII, which the URL parser keeps percent-encoded, or is typed
-  percent-encoded. Before 2026-12-06 the forms sent such a URL and the daemon answered 400.
-  On that date three changes by hand to the rule each failed a test. On Linux,
-  `just mutants` over `forms.rs` and `api/validate.rs` of `iris-client` tested 116 mutants:
-  110 caught, 6 unviable, none missed.
+  `apple/Iris/DiscoveryView.swift` opens `AddCameraView.swift` for a found device or for a typed
+  stream URL. The focused view of a camera that the API added has a button that removes it after a
+  question. The rules of the form, the binding, and the Swift were last broken by hand on
+  2026-11-30. Each break failed a test, or hung the suite where a busy form went on, but for one of
+  the binding that could alter no outcome. A test tells the origin that was asked from the text of
+  the origin field. No test draws the form or the question.
+
+  §3.16 records a search, two lookups, a refused add, an add, and a removal through this code on the
+  test daemon, and §3.17 the form on a screen. The form says when its origin is plain HTTP, since
+  the password then crosses the network unencrypted (`AddCamera.sendsPasswordUnencrypted`, with a
+  test of each scheme). What a request says is at the foot of the form, and the port has a label.
+  §3.16 also records a lookup over HTTPS that the daemon refused and the lookup over HTTP that
+  followed it, and §3.17 the question before a removal on an iPhone.
+
+  On 2026-11-30, on Linux, `just mutants` ran over `forms.rs` of `iris-client` and over
+  `provisioning.rs` and `error.rs` of `iris-ffi`. Its last run tested 50 mutants: 36 caught, 14
+  unviable, none missed. A test holds the host that a lookup reads from a typed URL. Both forms name
+  a typed stream URL whose host the daemon's host rule refuses (`iris_core::config::is_valid_host`),
+  and no request is made for it. Such a host has letters outside ASCII, which the URL parser keeps
+  percent-encoded, or is typed percent-encoded. The daemon answers 400 for such a URL. The rule was
+  last broken by hand on 2026-12-06. On that date, on Linux, `just mutants` over `forms.rs` and
+  `api/validate.rs` of `iris-client` tested 116 mutants: 110 caught, 6 unviable, none missed.
 - **The window a person picks** (§6), `WindowChoice` of
   `apple/IrisKit/Sources/IrisKit/WindowChoice.swift`. A choice opens on the last hour before
   the present. A person picks 15 minutes, an hour, six hours, or 24 hours, and steps the
@@ -3519,31 +4063,39 @@ states what the Swift tree holds and how it is built and checked.
   bound, and the edges of the range of time, where a step stays and a window is cut. On
   2026-11-29 each rule was broken by hand in turn and a test failed under each. The model
   of playback holds the choice.
-- **Playback in the app** (§4, §6), `apple/Iris/PlaybackView.swift`. A button of the focused
-  view opens the recordings of its camera. The view hosts the layer of the player under the
-  caption of its phase (`Playback.Phase.caption`, with a test of each). It draws the
-  timeline in a `Canvas` as the Linux viewer draws its own. That is the spans, the events, a
-  tick at each step, and the playhead, each where the timeline of the binding places it.
+- **Playback in the app** (§4, §6), `apple/Iris/PlaybackView.swift`. A button of the
+  focused view opens the recordings of its camera. The view hosts the layer of the player
+  under the caption of its phase (`Playback.Phase.caption`, with a test of each). It draws
+  the timeline in two canvases, one over the other, as the Linux viewer draws its own. That
+  is the spans, the events, a tick every five minutes or every hour, and the playhead, each
+  where the timeline of the binding places it.
   `apple/IrisKit/Sources/IrisKit/TimelineFills.swift` holds what the bar fills as values of
   the package: a `TimelineFill` is a part of the bar and its rectangle in the bar's
   coordinates. `TimelineFills.ground` gives the spans, then the events, then the ticks, and
-  `TimelineFills.overlay` gives the range between the two marks when both are set, then each
-  mark, then the playhead. `TimelineBar` of the app fills them in its `Canvas`, each in the
-  colour of its part, and the app fills the rectangles it filled before, in the same order.
-  A touch seeks to the time under it. A menu picks the length of the window, two buttons step it,
-  and one pauses and plays. The view opens the window and reads the player while it is
-  shown. Under these, two buttons set the marks of an export and one clears them, beside
-  the words of the model about them. The bar draws each mark as a white line, and the range
-  between two marks as a lighter band, as the Linux viewer does. A last row holds the
-  export. A button starts it once the marks make a range. While it runs the row shows the
-  bytes written, with a button that stops it. Once the file is whole an iPhone offers it
-  to the share sheet (`ShareLink`), and a Mac moves it to where a person says
+  `TimelineFills.overlay` gives the range between the two marks when both are set, then
+  each mark, then the playhead. `TimelineBar` of the app fills the ground in one `Canvas`
+  and the overlay in another over it, each rectangle in the colour of its part, in the same
+  order. A reading of the player that plays draws the overlay alone. A tap seeks to the
+  time under it. A drag seeks to the time under where it ends when it moved at least as far
+  along the bar as up or down (`TimelineTouch.seeks(movedBy:)` of the package). A drag that
+  moved farther up or down does not seek. The bar takes a drag once it has moved 20 points
+  (`TimelineTouch.dragStart`), beside the gesture of the column. A column that scrolls then
+  takes a drag up or down from the bar: §3.24 saw it scroll with a drag taken at 20
+  points, and stay still with one taken at 10. `TimelineTouchTests.swift` holds both, and
+  both were last broken by hand on 2026-12-12. A menu picks the length of the window, two
+  buttons step it, and one pauses and plays. The view opens the window and reads the player
+  while it is shown. Under these, two buttons set the marks of an export and one clears
+  them, beside the words of the model about them. The bar draws each mark as a white line,
+  and the range between two marks as a lighter band, as the Linux viewer does. A last row
+  holds the export. A button starts it once the marks make a range. While it runs the row
+  shows the bytes written, with a button that stops it. Once the file is whole an iPhone
+  offers it to the share sheet (`ShareLink`), and a Mac moves it to where a person says
   (`fileMover`), after which the export is cleared. A refusal shows with what to do about
   it. The words of each state are those of the model (`Export.Phase.caption`, with a test
   of each). No test draws these views. The tests of `TimelineFillsTests.swift` hold the
-  rectangles of the bar, and neither its colours nor its `Canvas`. §3.17 records the marks
-  and the export row on a screen, and the share sheet of an iPhone with an export. No save
-  panel was opened.
+  rectangles of the bar, and neither its colours nor its canvases. §3.17 records the marks
+  and the export row on a screen, and the share sheet of an iPhone with an export. §3.24
+  records the row by touch on a simulator, with its touch areas. No save panel was opened.
 
   On 2026-11-29 the app ran on the test Mac and on an iPhone against the test daemon, built
   by `just apple-mac` and `just apple-device` with a probe that is not in the tree. The
@@ -3559,15 +4111,12 @@ states what the Swift tree holds and how it is built and checked.
 
   Nothing was seen or heard in these runs.
 
-  Thirteen tests of `TimelineFillsTests.swift` hold whole rectangles of a small window. A
+  The tests of `TimelineFillsTests.swift` hold whole rectangles of a small window. A
   sealed span fills its band and an open span is marked open; a span narrower than a point is
   one point wide. An event is a thin mark and a kept event a taller one; a tick is filled at
   the foot of the bar. The ground is the spans, then the events, then the ticks; a window with
   nothing recorded has only ticks. The range needs both marks and is filled before them; the
-  playhead is filled last. On 2026-12-07 changes were made by hand in turn, and a test failed
-  under each. A kept event drawn as a plain event failed, and so did a kept event no taller
-  than a plain one. The events before the spans failed, and so did the range filled with one
-  mark set. The playhead one point wide failed.
+  playhead is filled last. The rules were last broken by hand on 2026-12-07.
 
   On 2026-12-07, on a Mac, the suite `TimelineDrawCostTests` measured the bar in a release
   build of the package's tests. The suite is off unless `IRIS_MEASURE` is `1`. The command was
@@ -3588,13 +4137,37 @@ states what the Swift tree holds and how it is built and checked.
 
   One run of a debug build gave 8.6 ms for the first figure at 20,000 events.
 
-  The bar is drawn again at each reading of the player, every 250 ms
-  (`Playback.readingPeriod`). By these figures a window of 20,000 events costs about 6 ms of
-  the main thread at each reading on that Mac, and a window of 100,000, the most a viewer
-  reads, about 28 ms. The longest window is a day, and the most events of a day that this
-  document records is 29,186 (§3.20). Nothing was changed on these figures. Two changes would
-  lower them: drawing the ground apart from the playhead, so that a reading draws the overlay
-  alone, and merging the marks that fall in one pixel column.
+  The ground is drawn when a window opens or goes, when an event is kept or released, and
+  when the bar changes size. A reading of a player that plays, every 250 ms
+  (`Playback.readingPeriod`), draws the overlay alone, four rectangles at most. By these
+  figures the ground of a window of 20,000 events costs about 6 ms of the main thread once on
+  that Mac, and that of 100,000, the most a viewer reads, about 28 ms. The longest window is
+  a day, and a day of a test camera has held more than 10,000 events (§3.20). One change
+  would lower the cost of the ground: merging the marks that fall in one pixel column.
+
+  The bar once filled the ground and the overlay in one `Canvas`, at each reading. On
+  2026-12-12 a suite measured that bar and the bar of two canvases on the same Mac, in a
+  release build of the package's tests, over a day of 2,000 spans and 50,000 events. The
+  suite was written for the measurement and is not kept in the tree. The command was
+  `IRIS_AUDIT=1 swift test -c release -Xswiftc -enable-testing --filter AuditCostTests`, run
+  in `apple/IrisKit`. As medians:
+
+  | what a reading of a player that plays costs | one canvas | two canvases |
+  |---|---|---|
+  | the ground computed, 52,023 rectangles | 9.4 ms | not run |
+  | the ground filled in a canvas | 7.6 ms | not run |
+  | the overlay computed | 1 µs | 1 µs |
+  | the overlay filled in a canvas | with the ground | 25 µs |
+  | the reading of the model (`tick()`) | 52 µs | 84 µs |
+  | the event at the playhead, read by the view | 31 µs, twice | a stored value |
+
+  Four readings a second cost about 68 ms of the main thread in each second with one canvas,
+  and about 0.4 ms with two. The reading of the model costs more because it finds the event at
+  the playhead, which the view found twice before. A paused player costs nothing either way:
+  a reading that sets each value to itself tells no view. The fills were counted in a copy of
+  the two views in a hosting view, where the closure of the ground canvas did not run again
+  under a changed overlay. Whether the system rasterises the ground again on a screen is
+  **unverified**.
 
 - **The signing settings** (§4), `iris-tools apple signing`
   (`crates/iris-tools/src/apple/signing.rs`), which `just apple-signing` runs. Its unit tests
@@ -3605,14 +4178,30 @@ states what the Swift tree holds and how it is built and checked.
   `openssl`. On 2026-11-22, on a Mac, the step wrote the file from the certificates of that
   Mac and printed its path alone. The file had the mode `-rw-------` and the three settings,
   and a second run left it as it was. The entry below records the builds signed with it.
+- **The tests of the package in an iPhone simulator** (§3.27, §4),
+  `crates/iris-tools/src/apple/simulator.rs`, a part of `iris-tools apple check`. After
+  `swift test` the step lists the simulators and takes an iPhone of the newest iOS runtime, a
+  booted one before any other. It runs `xcodebuild test` over the scheme `IrisKit-Package`
+  there, with its build under `target/apple-xcode-package`. It keeps the output in
+  `target/apple-simulator/xcodebuild.log` and the result bundle in
+  `target/apple-simulator/tests.xcresult`. A run passes when `xcodebuild` ends with success,
+  the log holds neither line of a lost test process, and the summary of the bundle says
+  `Passed` with no failed test and at least one test. The step fails too on a warning of the
+  compiler at a place in a source file. Other lines of that output hold the word whatever the
+  tree holds: a tool of the build wrote "warning: Metadata extraction skipped" in each run.
+  The choice of the simulator and the faults of a run are functions with a test for each
+  behaviour. `tests/apple.rs` of the tool pins the three commands and each fault, with a
+  script in place of `xcrun` and `xcodebuild`. On 2026-12-11, run against the tool without
+  the step, each of those tests failed. §3.27 has a run of the step.
 - **The app** (§4, §6), `apple/Iris/` with `apple/project.yml` and `apple/Iris.xcconfig`. Four
   views draw the phases of `Connection`. One is the form for an origin and a bearer, with the
   refusal of the last attempt under it. The others are a progress view, the wait on the local
   network, and the live views of the cameras, which say so when the origin is plain HTTP. No
   test draws a view. `iris-tools apple check` stops before any other step when the signing
   file is absent.
-  After the tests of the package it writes the Xcode project and builds the app for macOS, the
-  iOS simulator, and iOS. `tests/apple.rs` of the tool pins the arguments of each command, with
+  After the tests of the package, on macOS and in a simulator, it writes the Xcode project and
+  builds the app for macOS, the iOS simulator, and iOS. `tests/apple.rs` of the tool pins the
+  arguments of each command, with
   a script in place of `xcodegen` and `xcodebuild`. On 2026-11-22 each rule of that step was
   broken by hand in turn, and a test failed under each.
 
@@ -3629,8 +4218,9 @@ states what the Swift tree holds and how it is built and checked.
     and `::1`.
   - The macOS app, started from its binary, ran for six seconds and was then stopped.
 
-  The app was shown no daemon, and no one looked at a screen of it: both are **unverified**
-  (§10).
+  In those runs the app was shown no daemon, and no screen of it was looked at. The entry of
+  the handoff by the build steps, above, records the camera list in the app on an iPhone and
+  on a Mac.
 - **The app on an iPhone** (§4), `iris-tools apple device`
   (`crates/iris-tools/src/apple/device.rs`), which `just apple-device` runs. Its unit tests
   give it lists of devices as `devicectl` writes them. They cover the three conditions of a
@@ -3640,18 +4230,19 @@ states what the Swift tree holds and how it is built and checked.
   the arguments and the order of the commands, the order of the three sources of a device,
   and the error of each command that fails. It shows that the list is removed once read and
   that no message holds a device. On 2026-11-22 each rule of the step was broken by hand in
-  turn. One break left every test passing: a signing file that cannot be read was called
-  absent. A test was added, and it failed under that break.
+  turn and a test failed under each. A test holds that a signing file that cannot be read is
+  not called absent.
 
   On 2026-11-22, on a Mac with one paired iPhone, `just apple-device` chose that phone from
   the list of `devicectl`. In that list the simulators carry the pairing state `paired` as the
   physical devices do, and `hardwareProperties.reality` tells them apart. The step built the
-  signed app for the phone and installed it: `devicectl` printed `App installed:`. The phone
-  was locked, and `devicectl` ended the launch with "the device was not, or could not be,
-  unlocked". On the same date, with the phone unlocked, the step installed the app again.
+  signed app for the phone and installed it: `devicectl` printed `App installed:`. With the
+  phone locked, `devicectl` ended the launch with "the device was not, or could not be,
+  unlocked". With the phone unlocked, on the same date, the step installed the app again.
   `devicectl` printed `Launched application with`, the bundle identifier, and `bundle
-  identifier.`, and the step ended with `apple-device: the app installed and launched`. What
-  the app showed there is **unverified** (§10).
+  identifier.`, and the step ended with `apple-device: the app installed and launched`. That
+  run does not record what the app showed. The entry of the handoff by the build steps, above,
+  records the camera list in the app on an iPhone.
 - **The live check** (§4), the suite `LiveDaemon` of
   `apple/IrisKit/Tests/IrisKitTests/LiveDaemonTests.swift` and `iris-tools apple live`
   (`crates/iris-tools/src/apple/live.rs`), which `just apple-live` runs. The suite sends the
@@ -3670,7 +4261,7 @@ states what the Swift tree holds and how it is built and checked.
   picture. It notes what each init segment configured by `feedNote`, and leaves the note of
   each kind, and, for a camera without sound, the note that it has none. No message of the
   suite names a camera. `LiveFeedConfigurationTests.swift` holds `configurationFault` and
-  `feedNote` in tests that always run: thirteen tests.
+  `feedNote` in tests that always run.
 
   A third check fetches the last ten minutes of the sub stream of that camera through
   `RecordingLoader`, so each answer passes its check of the binding. When the window
@@ -3690,7 +4281,7 @@ states what the Swift tree holds and how it is built and checked.
   minute it records an issue and leaves no line. `Export` downloads the minute over `Downloader`,
   into a separate directory that the check removes. It requires `.done`, a file that holds bytes,
   and nothing left after `clear()`. It leaves its line and a note of the bytes.
-  `LiveExportMinuteTests.swift` holds the rule of the minute in seven tests that always run.
+  `LiveExportMinuteTests.swift` holds the rule of the minute in tests that always run.
 
   `swift test --filter` with a name that matches no test printed "No matching test cases were
   run" and exited with 0, on 2026-11-22. A suite that was renamed would pass that way. So
@@ -3700,76 +4291,49 @@ states what the Swift tree holds and how it is built and checked.
   broken by hand in turn, and a test failed under each. On 2026-11-29 the rules of the lines
   were broken the same way.
 
-  On 2026-11-22, on a Mac, with the suite on and no variable set, the suite failed with the
-  issue that names `IRISD_API`. With the suite off it was skipped. Then `just apple-live` ran
-  with the origin and the bearer of the test daemon in its environment. The origin was plain
-  HTTP at a private address. The suite passed, and the step ended with `apple-live: the camera
-  list of the daemon passed the check`. That run shows the transport, the bearer, and the
-  check against a daemon from a test process on macOS. It shows nothing of the app, of
-  transport security in an app, or of iOS: those are **unverified** (§10).
+  On 2026-11-22, on a Mac, with the suite on and no variable set, the suite failed with the issue
+  that names `IRISD_API`. With the suite off it was skipped. Then `just apple-live` ran with the
+  origin and the bearer of the test daemon in its environment. The origin was plain HTTP at a
+  private address. The suite passed. That run shows the transport, the bearer, and the check of the
+  camera list against a daemon from a test process on macOS. It shows nothing of the app, of
+  transport security in an app, or of iOS. The entry of the handoff by the build steps, above,
+  records a list loaded over plain HTTP in the app on an iPhone and on a Mac.
 
-  On 2026-11-29, on a Mac, `just apple-live` ran against the test daemon with both checks.
-  The suite passed, and the step ended with `apple-live: the camera list and a live feed of
-  the daemon passed the check`. That run shows a live session of the Swift transport and the
-  live decoder of the binding against a daemon, from a test process on macOS. The suite was
-  then broken by hand in five ways in turn, and the step failed under each. They were a
-  sample more than the feed reads, no line of either check, a line that replaces the lines
-  before it, and a feed read without its init segment.
+  On 2026-11-29, on a Mac, `just apple-live` ran against the test daemon with the second check, and
+  again with the third. Those runs show a live session of the Swift transport and the live decoder
+  of the binding against a daemon, from a test process on macOS. They show the three requests of a
+  recording and their checks. The second and the third check were last broken by hand on that date.
+  With a window a week ahead the third check passed, by the rule for a window in which nothing was
+  recorded.
 
-  On that date `just apple-live` ran with the third check, and the step ended with
-  `apple-live: the camera list, a live feed, and a recording of the daemon passed the check`.
-  That run shows the three requests of a recording and their checks against a daemon, from a
-  test process on macOS. The check was broken by hand in three ways. With no line left, and
-  with media required at another origin, the step failed. With a window a week ahead it
-  passed, by the rule for a window in which nothing was recorded.
+  On 2026-12-07, on a Mac, `just apple-live` ran against the test daemon from a test process with
+  the fourth check, with the fifth, and with a feed of each kind, in three runs. In the last its
+  five tests passed. The step printed `apple-live: feed: sub HEVC 1920x1080, 3 parameter sets`,
+  `apple-live: feed: main HEVC 3840x2160, 3 parameter sets`, and
+  `apple-live: feed: sound AAC 64000 Hz, 1 channels`. It printed a line of the events of a day and
+  their requests, and `apple-live: export: 65161308 bytes of one minute`. It ended with `apple-live:
+  the camera list, the live feeds, a recording, the events of a day, and an export of the daemon
+  passed the check`. The export of the run before it was 65,607,298 bytes.
 
-  On 2026-12-07, on a Mac, `just apple-live` ran against the test daemon with the fourth check,
-  from a test process. Its four tests passed. The step printed `apple-live: events: 23902 in
-  13 requests` and ended with `apple-live: the camera list, a live feed, a recording, and the
-  events of a day of the daemon passed the check`. The loader read the 23,902 events of a day
-  of a test camera through the pages of the binding and the Swift transport, in 13 requests.
-  Eleven pages were full, one was short, and one held no event. On that date changes were made
-  by hand in turn. The fourth entry of the checks was removed, every line of the mark was taken
-  for a note, a note under any name was given, and the loader stopped after its first page. A
-  test failed under each. `just apple-check` passed with 852 tests of the viewer and 137 of
-  the binding.
+  - The loader read a day of more than 10,000 events of a test camera through the pages of the
+    binding and the Swift transport. Its pages were full but for the last two: one short, and one
+    that held no event.
+  - The export model of the app (`Export`) over its downloader (`Downloader`) downloaded a minute of
+    the main stream of a test camera from a daemon. The answer passed `checkExport`, the file passed
+    `checkExportFile` of the binding, the model reached `.done`, and after `clear()` nothing was
+    left at the directory of the export.
+  - The sizes, the sample rate, and the channel are those that the run of 2026-11-15 gave. The note
+    of a feed holds the size of a picture and the number of its parameter sets, or the sample rate
+    and the channels of a sound. It holds nothing of the contents of a parameter set or of the
+    `AudioSpecificConfig`, so the object type of the sound (the run of 2026-11-15 gave AAC-LC) is
+    not repeated.
 
-  On 2026-12-07, on a Mac, `just apple-live` ran against the test daemon with the fifth check, from
-  a test process. Its five tests passed. The step printed `apple-live: events: 22022 in 13
-  requests` and `apple-live: export: 65607298 bytes of one minute`. It ended with `apple-live: the
-  camera list, a live feed, a recording, the events of a day, and an export of the daemon passed
-  the check`. So the export model of the app (`Export`) over its downloader (`Downloader`)
-  downloaded a minute of the main stream of a test camera from a daemon. The answer passed
-  `checkExport`, the file passed `checkExportFile` of the binding, the model reached `.done`, and
-  after `clear()` nothing was left at the directory of the export. On that date changes were made
-  by hand in turn. The fifth entry of the checks was removed, the minute was given without the test
-  that its segment holds it, and the segments were gone through from the first. A test failed under
-  each. `swift test` passed with 860 tests of the viewer and 137 of the binding, and `cargo test -p
-  iris-tools` with 791, 118, 21, and 9.
+  The rules of these three were last broken by hand on that date. What the runs do not show: the app
+  itself, a view, the share sheet or a save of the export, iOS, or a download that is cut short by a
+  daemon. Those stay where §10 lists them.
 
-  What that run does not show: the app itself, a view, the share sheet or a save of the export,
-  iOS, or a download that is cut short by a daemon. Those stay where §10 lists them.
-
-  On 2026-12-07, on a Mac, `just apple-live` ran against the test daemon with a feed of each
-  kind, from a test process. Its five tests passed. The step printed `apple-live: feed: sub HEVC
-  1920x1080, 3 parameter sets`, `apple-live: feed: main HEVC 3840x2160, 3 parameter sets`, and
-  `apple-live: feed: sound AAC 64000 Hz, 1 channels`. It also printed `apple-live: events: 21991
-  in 12 requests` and `apple-live: export: 65161308 bytes of one minute`. It ended with
-  `apple-live: the camera list, the live feeds, a recording, the events of a day, and an export
-  of the daemon passed the check`. The sizes, the sample rate, and the channel are those that
-  the run of 2026-11-15 gave. The note of a feed holds the size of a picture and the number of
-  its parameter sets, or the sample rate and the channels of a sound. It holds nothing of the
-  contents of a parameter set or of the `AudioSpecificConfig`, so the object type of the sound
-  (the run of 2026-11-15 gave AAC-LC) is not repeated. On that date changes were made by hand
-  in turn. A configuration of two parameter sets was accepted, and every kind was named `sub`
-  in a note. The step gave only the first note of a check, and its entry of the feeds was named
-  as before. A test failed under each. `swift test` passed with 873 tests of the viewer and 137
-  of the binding, and `cargo test -p iris-tools` with 794, 118, 21, and 9.
-
-  On 2026-12-07 a review of the suite found two defects, each seen before its repair. A failure
-  text could hold the origin, in the two ways that the record of `iris-tools viewer-check` gives
-  with its experiments, and `readFeed` kept the first configuration of a feed when a second
-  arrived. The repair in the Apple live check
+  A failure of the suite holds no origin. The two things that put one in the text of a failure are
+  in the entry of `iris-tools viewer-check`, above, with the runs that showed them. The suite
   (`apple/IrisKit/Tests/IrisKitTests/LiveDaemonTests.swift`) passes what each of its five tests
   throws through `withoutPlace`. `withoutPlace` turns a `URLError` into `LiveCheckError.transport`
   with its code, a `CocoaError` into `.file` with its code, and any other error that carries a
@@ -3779,22 +4343,17 @@ states what the Swift tree holds and how it is built and checked.
   client refuses shows as `LiveCheckError.origin`, without the client's words (`origin(of:)`); with
   `http://192.0.2.1:8080` each of the five tests showed `Caught error: .origin` and no host.
   `FeedReading` holds the configuration of the last `.config` item and counts the samples since it,
-  as the sink of the Rust command does. Tests that run without a daemon are ten of
-  `LiveCheckFailureTests.swift` and five of `LiveFeedReadingTests.swift`. The ten hold that an
-  error of the platform names no URL and keeps its code, and that a file error names no path.
-  They hold that another error keeps its domain and code alone, an error of the check is kept, and
-  a refused origin names no host. Changes made by hand on that date, each of which failed a test,
-  were a `URLError` returned as it is and a second configuration that does not replace the first.
-  Another error returned as it is, and `origin(of:)` rethrowing the client's error, failed a test
-  too. No test without a daemon fails when `daemon()` parses the origin directly; the run with
-  `http://192.0.2.1:8080` holds that. On 2026-12-07 `swift test` passed with 888 tests of the
-  viewer and 137 of the binding. `just apple-live` ran against the test daemon and its five tests
-  passed. The step printed `apple-live: events: 20166 in 12 requests`, the three feed lines as
-  before, and `apple-live: export: 62155274 bytes of one minute`. The feed lines were `sub HEVC
-  1920x1080`, `main HEVC 3840x2160`, and `sound AAC 64000 Hz, 1 channels`, each picture with three
-  parameter sets. A refusal of the daemon (`ClientError.Refused`) carries the daemon's own message,
-  which the suite does not change; no handler of the daemon that the suite calls puts the origin in
-  one.
+  as the sink of the Rust command does, so a second configuration of a feed replaces the first.
+  `LiveCheckFailureTests.swift` and `LiveFeedReadingTests.swift` run without a daemon. The first
+  holds that an error of the platform names no URL and keeps its code, and that a file error names
+  no path. It holds that another error keeps its domain and code alone, an error of the check is
+  kept, and a refused origin names no host. The rules of both files were last broken by hand on
+  2026-12-07. No test without a daemon fails when `daemon()` parses the origin directly; the run
+  with `http://192.0.2.1:8080` holds that. On that date `just apple-live` ran against the test
+  daemon and its five tests passed. The step printed its line of events, the three feed lines as
+  before, and `apple-live: export: 62155274 bytes of one minute`. A refusal of the daemon
+  (`ClientError.Refused`) carries the daemon's own message, which the suite does not change; no
+  handler of the daemon that the suite calls puts the origin in one.
 
 - **Mutation testing of the binding and of the build steps** (§4). On 2026-11-22, on Linux,
   `just mutants` ran over the Rust files of this part of the viewer, in three runs:
@@ -3839,6 +4398,183 @@ states what the Swift tree holds and how it is built and checked.
   Swift has no such tool in this tree. For the hand-written Swift, the entries above record
   the rules that were broken by hand instead.
 
+- **The order of the tiles, the groups, and the sound of a tile** (§4, §6), in `LiveGrid`,
+  `CameraLayout` of `apple/IrisKit/Sources/IrisKit/Layout.swift`, and `LayoutStore.swift`
+  beside it. Three things are built on the grid.
+
+  - The owner of a device orders the tiles. The cameras that the order does not name follow
+    the named ones as the daemon lists them, and the cap of sixteen counts in that order.
+  - The owner makes groups: a name and a list of camera ids, where a camera may be in
+    several. A group has a separate order for its cameras, which the owner gives it apart
+    from the order of the grid. A group that is open shows its cameras alone, in the order
+    of the group, under the same cap. It plays the main stream of each when it shows four at
+    most (`CameraLayout.mostMainStreams`), and the sub stream of each otherwise. A focus
+    that is left returns to the open group.
+  - A tile of a camera with sound has a button for that sound, and so has a view of a
+    group. The sound is off at first, plays while its picture runs, and any number play at
+    once. The sound of a camera is one state. A view of a group starts with the sound of
+    the tile of its camera, as the group opens and as an open group gains the view. The
+    tile takes the state of the view as the group loses the view or is left. A button of
+    the bar turns the sounds that are shown on or off together: those of the open group, or
+    those of the tiles. A tile that an open group does not show keeps its state.
+    A view of a group that is made again takes the sound of the view before it, whatever
+    the tile of its camera can take. That is so for the other stream, and for another group
+    that opens in its place. The button of the bar counts the sounds that can play. It
+    leaves out a sound whose stream has no feed, and the bar has the button only while a
+    sound is left. A sound that is on is waiting until its feed is live and while its
+    picture is stopped, playing while the feed is live, and failing while a feed that failed
+    tries again.
+
+  A list that is asked for again while the list of that origin is shown, with its bearer,
+  is a refresh. "Refresh" of the menu of the grid asks for one, and so does a camera that
+  is added or removed. The phase stays at the list while the request runs, so the grid
+  stays and its feeds run on. `Connection.isRefreshing` says that the request runs. An
+  answer with the same cameras sets no phase. The grid is then the same object, with every
+  session, the focus, the open group, each sound, and the open recordings as they were. An
+  answer with other cameras makes the grid again. A refresh that fails shows its refusal,
+  and one that fails as not connected shows the wait for the local network. Each closes the
+  grid. A list from any other phase, of another origin, or with another bearer is no
+  refresh. The app shows that it connects while such a list is asked for, and the grid of
+  its answer is a fresh one. An attempt, a sign-out, or a
+  refusal that follows a refresh ends it, so `isRefreshing` is true only while the request
+  of a refresh waits. `apple/Iris/CamerasView.swift` draws a small spinner in a capsule
+  over the top of the grid while a refresh is under way, and disables "Refresh" meanwhile.
+  It closes the sheet that adds a camera as a refresh starts, which an added camera
+  starts. The phase stays at the list from one grid to the next when a refresh lists other
+  cameras. The grid that is made again takes over the tiles of the cameras that stay, the views
+  of the open group, and what was on screen (`LiveGrid`, made in place of the grid before
+  it). So `apple/Iris/RootView.swift` keeps the view of the cameras through it, and no tile
+  tells that grid again that it is on screen. A camera stays when the list names it with the
+  same fields, and one whose name changed has its tile made again. The focus and the
+  recordings of the grid before it are not kept. No test draws these views (§10).
+
+  The view of a camera that is being removed stays until the list after the removal
+  arrives. Its button asks for no second removal meanwhile (`apple/Iris/PictureView.swift`).
+
+  A list made again keeps the sounds that were on and the group that was open. The
+  connection reads what its grid shows before it closes the grid (`LiveGrid.Showing`), and
+  the grid of the next list of that origin shows it again. The sound of a camera is read
+  from the switch that a person sees: that of the focus, else that of its view in the open
+  group, else that of its tile. A camera that the list lacks is left out, a group that then
+  shows no camera stays closed, and no camera is focused. A refusal between two lists loses
+  nothing, and a sign-out or a connection to another origin forgets what was kept.
+
+  The order and the groups are a preference of the viewer. `DefaultsLayoutStore` keeps them
+  in the defaults of the app under a key for each origin, and the daemon knows nothing of
+  them. It reaches the defaults through `KeptValues`, and its tests hand it values that are
+  kept in memory (§9.6). An id that the daemon does not list is kept and ignored. A sign-out
+  keeps the layout.
+  The stored form is version 2, in which a group lists its cameras in the order of the
+  group. Version 1 is read: the cameras of a group that the stored order names come first,
+  in that order, as the group showed them. Its other cameras follow as the group stored them.
+  The grid holds the layout, keeps each change, and moves its tiles and the views of an open
+  group without making one again, so a view that stays on screen keeps its session. One
+  sheet edits both (`apple/Iris/ArrangeView.swift`), and `apple/Iris/GroupView.swift` shows
+  an open group.
+
+  The sheet opens from the grid at its lists, and from an open group at the editor of that
+  group. `apple/Iris/CamerasView.swift` owns the sheet, over the grid and the group alike.
+  So an edit that empties or removes the open group closes the group and leaves the sheet
+  open. A name that the grid refuses stays in its field, under the reason, and the reason
+  goes as the name is changed. A name typed in the editor of a group is given as the editor
+  is left, and a name that the grid refuses then is dropped. The editor closes the whole
+  sheet from its bar, and the back control of the system leads to the lists of the sheet, on
+  a Mac as on an iPhone (§3.25). On a Mac each button of a bar that draws a picture alone
+  has a tooltip, and the footer of each order says that a row is dragged.
+
+  The button of a sound shows how the sound stands (`SoundSwitch.Standing`): off, on and
+  waiting, playing, failing, or without a feed. One mapping of `apple/Iris/PictureView.swift`
+  gives the button of a tile and that of the focused view its picture and its words, which
+  VoiceOver reads. The button of a tile is never disabled, so a tap on it does not reach
+  the tile under it.
+  A way back in a bar is a chevron beside the name of where it leads, drawn as one view,
+  and the fields of a name take no correction of the keyboard (§3.24).
+
+  One pairing places the picture and the sound of a tile (`tileInputs` of `LiveSound.swift`).
+  It holds no picture until the sound first plays, so a tile whose sound was never on is
+  shown on arrival and holds no audio renderer. From the first fragment of the sound the
+  rule of `13-audio.md` §10.4 holds both feeds half a second. The picture then stays held for
+  as long as the tile lives, with the sound on or off: known, and accepted. A view of a
+  main stream in a group is made as the focused view is, and holds its picture from its
+  first frame. It offers no Picture in Picture and keeps no audio of the device for one.
+
+  A focus starts with the sound of the view under it and gives that view and the tile its
+  state as it is left, and a switch without a feed turns itself off.
+
+  The tests are `LayoutTests.swift`, `LayoutStoreTests.swift`, `GridLayoutTests.swift`,
+  `GridGroupTests.swift`, `GridScreenTests.swift`, `GridSoundTests.swift`,
+  `ConnectionTests.swift`, and `SoundSwitchTests.swift`, over scripted sessions.
+  `KeptValuesTests.swift` holds the tests of what `DefaultsLayoutStore` asks of its
+  defaults (§9.6).
+
+  §3.24 records the order, the groups, the sheet, the view of a group, and the button of a
+  sound by touch on a simulator, and §3.25 what the Mac app draws of them. On 2026-12-11
+  `just apple-check` built the signed app with them for an iPhone and for a Mac, and
+  `just apple-device` put it on an iPhone. No record says what was seen or heard there. So
+  these are **unverified** on a device, and nothing of them was heard (§10). That is the
+  sound of a tile, several sounds at once, and four main streams in a group. It is the
+  sheet and the view of a group.
+  What a list made again keeps has its tests in `ConnectionTests.swift` and
+  `GridSoundTests.swift`. In the app it is **unverified** (§10).
+  The refresh has its tests in `ConnectionTests.swift`, over scripted sessions and a
+  fetcher that holds its answers. Its rules were last broken by hand on 2026-12-11. §3.24
+  records the grid that a refresh closed for a list that had not changed, and the grid that
+  stayed through a refresh on a simulator. §3.26 measured a list asked for again in the Mac
+  app. On a device a refresh that keeps its grid is **unverified** (§10).
+
+- **The playback screen at the size of a phone** (§4), `apple/Iris/PlaybackView.swift` and
+  `apple/Iris/TouchArea.swift`, over `apple/IrisKit/Sources/IrisKit/Playback.swift`. On an
+  iPhone each button of the screen takes a touch over 44 points each way at least.
+  `touchArea()` sets that least area on the label of a control, where a control takes its
+  touch. The picture or the words of the label keep their size, in the middle of the area.
+  `touchAreaForButtons()` gives the area to each button of a row. Its button style makes the
+  button again around the wider label, in the borderless style of the system. The menu of
+  the window and the share link keep the style of the system, and take the area on their
+  labels. A row is as high as its touch areas and keeps no margin over or under them, so the
+  four rows of controls are 176 points high together. On a Mac neither modifier changes a
+  view, and the rows keep their margins.
+
+  Where the height is compact, on an iPhone held on its side, the picture and the controls
+  stand side by side. The picture is at the leading side. The controls are a column 360
+  points wide, which scrolls when its rows are taller than the screen. One layout holds the
+  two and changes its direction (`AnyLayout`), and no branch chooses between two views. A
+  turn moves the same views, so the tasks that open the window and read the player run on.
+  The rows keep their state too, so an open list of events stays open.
+
+  The clock of the playhead stands on one line. It shows the day and the time. Where the
+  row lacks the room for both it draws them smaller, and where that lacks the room too it
+  draws the time alone, which shrinks before it is cut. The row is narrow beside the
+  picture, and under large text.
+
+  To accessibility each thumbnail that has a time is a button named "Picture at" and that
+  time, and a thumbnail without one is hidden. The timeline is one element whose value is
+  the time at the playhead. It is adjusted through `Playback.step(_:)`, which seeks one
+  step later or earlier from the playhead. A step is the span of one thumbnail: the window
+  cut in `Thumbnails.count` parts. The place it asks for stays inside the window and goes
+  through `seek(toWall:)`. So a step lands on an event within reach, and past a gap, as a
+  touch on the timeline does. A place in a gap plays from the next recorded instant, which
+  after a long gap is where the player stands. So does a place within five seconds of an
+  event in the gap, since the seek goes to the event. A step judges each place by where
+  `seek(toWall:)` lands for it. A step earlier that would play from no
+  earlier place goes on a step at a time, to the start of the window at most. A player may
+  stand outside the window, and its place is then taken at the nearer end of the window.
+  `Playback.open()` reads the player once its window is ready, so `isPlaying` is true from
+  then for a player that plays, with no wait for a reading of `follow()`. The button then
+  offers a pause from the first drawing of a ready window.
+
+  `PlaybackTests.swift` holds a step each way, each bound of the window, a step before the
+  player has a place, a step outside a ready window, and the reading of a window that
+  opens. It holds a step earlier from the first instant after a gap longer than a step,
+  which goes on and does not stay. It holds the same step with an event in the gap within
+  reach of the place it picks. It holds a step from a place far outside the window,
+  where a difference of two times would leave the range of a time and end the process. A
+  daemon that times a fragment so reaches it, since the check of a playlist asks only for
+  one fragment inside the window. The rules were last broken by hand on 2026-12-12. A step
+  outside a ready window is refused by `seek(toWall:)` too, so its test fails with the
+  function absent alone. No test draws these views. §3.24 records the touch areas, the two
+  columns, a turn under a recording that plays, the clock, and the names, by touch on a
+  simulator. A step along the timeline by VoiceOver is **unverified** (§10).
+
 ## Sources
 
 - Apple, "NSAllowsLocalNetworking":
@@ -3875,7 +4611,7 @@ states what the Swift tree holds and how it is built and checked.
   <https://www.itu.int/home/copyright/index.html>
 - Apple, "Developer account overview", read on 2026-11-18:
   <https://developer.apple.com/help/account/basics/about-your-developer-account>
-- Axis Communications, "Latency in live network video surveillance", read on 2026-11-30:
+- A camera vendor's paper, "Latency in live network video surveillance", read on 2026-11-30:
   <https://whitepapers.axis.com/en/latency-in-live-network-video-surveillance>
 - WebRTC, `video/timing/jitter_estimator.cc` and the header of its Kalman filter of frame
   delay, read on 2026-11-30:

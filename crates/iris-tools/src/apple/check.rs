@@ -2,21 +2,20 @@
 //! on a Mac. The step packages the binding first, so the Swift is checked
 //! against the library of the same tree. Then `swift format` lints the
 //! hand-written Swift, and `swift test` runs the tests of the package on
-//! macOS. Then XcodeGen writes the Xcode project, and `xcodebuild` builds
-//! the app for macOS, the iOS simulator, and iOS. Each build is signed with
-//! the team of the signing file, which `apple signing` writes. The step
-//! stops at once when that file is absent.
+//! macOS. Then `xcodebuild` runs those tests in an iOS simulator
+//! (`simulator.rs`). Then XcodeGen writes the Xcode project, and
+//! `xcodebuild` builds the app for macOS, the iOS simulator, and iOS. Each
+//! build is signed with the team of the signing file, which `apple signing`
+//! writes. The step stops at once when that file is absent.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{SIGNING, ffi};
+use super::signing::{self, SIGNING};
+use super::{child, ffi, simulator};
 
 /// The step's name in its messages.
 const STEP: &str = "apple-check";
-
-/// The Swift package of the viewer.
-const PACKAGE: &str = "apple/IrisKit";
 
 /// The destinations the app is built for, in order.
 const DESTINATIONS: [&str; 3] = [
@@ -47,10 +46,7 @@ fn linted(root: &Path) -> Vec<PathBuf> {
 /// Runs the step in the workspace at `root`, and prints its last line when
 /// every check passes.
 pub fn run(root: &Path) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        root.join(SIGNING).exists(),
-        "{STEP}: run just apple-signing first (apple/README.md)"
-    );
+    anyhow::ensure!(root.join(SIGNING).exists(), "{STEP}: {}", signing::ABSENT);
     ffi::run(root)?;
     let paths = linted(root);
     // With no path to read, `swift format` would wait on its standard input.
@@ -59,25 +55,20 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
         lint.current_dir(root)
             .args(["format", "lint", "--strict", "--recursive"])
             .args(paths);
-        super::finish(STEP, &mut lint, "the lint of the Swift")?;
+        child::finish(STEP, &mut lint, "the lint of the Swift")?;
     }
-    let mut test = Command::new("swift");
-    test.current_dir(root)
-        .arg("test")
-        .arg("--package-path")
-        .arg(root.join(PACKAGE))
-        .arg("--scratch-path")
-        .arg(root.join("target/apple-swiftpm"));
-    super::finish_without_warnings(STEP, &mut test, "the tests of the package")?;
-    super::finish(
+    let mut test = child::swift_test(root);
+    child::finish_without_warnings(STEP, &mut test, "the tests of the package")?;
+    simulator::run(root)?;
+    child::finish(
         STEP,
-        &mut super::xcodegen(root),
+        &mut child::xcodegen(root),
         "generating the Xcode project",
     )?;
     for destination in DESTINATIONS {
-        super::finish_without_warnings(
+        child::finish_without_warnings(
             STEP,
-            &mut super::xcodebuild(root, destination),
+            &mut child::xcodebuild(root, destination),
             &format!("building the app for {destination}"),
         )?;
     }

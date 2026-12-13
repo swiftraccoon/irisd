@@ -35,9 +35,40 @@ public final class Connection {
     }
 
     /// The live views of the cameras, while the connection shows a camera list. A connection
-    /// that leaves the list closes its grid, so no feed outlives a sign-out or a refusal. A
-    /// connection that lists its cameras again makes its grid afresh.
+    /// that leaves the list closes its grid, so no feed outlives a sign-out or a refusal.
+    ///
+    /// A refresh keeps the grid while its request runs, and an answer that lists the same
+    /// cameras changes nothing (`isRefreshing`). So every session runs on, and the focus, the
+    /// open group, each sound, and the open recordings stay as they are. A list of other
+    /// cameras makes the grid afresh, and so does each list that is no refresh.
+    ///
+    /// The grid that a refresh makes afresh takes over the views of the grid before it. The
+    /// tile of each camera that both lists hold keeps its session and its sound, and so
+    /// does its view in the open group. The views of a camera that left stop, and a camera
+    /// that arrived gets a tile. Whatever is on screen stays so for the fresh grid, which
+    /// no view tells again.
+    ///
+    /// The fresh grid shows what the grid before it showed (`LiveGrid.Showing`). The sound of
+    /// each camera that was on is on, and the group that was open is open. A camera that the
+    /// list lacks is left out, and so is a group that then shows no camera. No camera is
+    /// focused in the fresh grid. A refusal between two lists loses nothing of this. Neither
+    /// does an origin or a bearer that is refused before any request, which leaves the
+    /// connection at its origin. A sign-out forgets it, and so does a connection to another
+    /// origin.
     public private(set) var grid: LiveGrid?
+
+    /// Whether a refresh is under way: the request of one waits for its answer.
+    ///
+    /// A refresh is a list that is asked for again while the connection shows the list of
+    /// that origin, with the bearer it was asked with. The phase stays at the list while the
+    /// request runs, so the grid stays and its feeds run on. A list asked for from any other
+    /// phase, of another origin, or with another bearer is no refresh: it shows
+    /// `Phase.connecting` first.
+    ///
+    /// It is false once the outcome is taken, and once a request that failed as not connected
+    /// gives way to the wait for the local network. It is false too once another attempt, a
+    /// sign-out, or a refusal follows the refresh, unless what follows is a refresh.
+    public private(set) var isRefreshing = false
 
     /// The origin of the last connection that had an origin and a bearer.
     public var origin: ApiOrigin? { signedIn?.origin }
@@ -54,7 +85,10 @@ public final class Connection {
     private let fetcher: any Fetching
     private let store: any BearerStore
     private let probe: any LocalNetworkProbing
-    private let defaults: UserDefaults
+    /// What remembers the origin between launches, and keeps the layouts when no store is given.
+    private let defaults: any KeptValues
+    /// What keeps the layout of each origin: the order of its cameras, and its groups.
+    private let layouts: any LayoutStore
     private let sockets: any LiveConnecting
     private let session: any AudioSession
     /// What downloads the exports of the playbacks of the connection.
@@ -67,17 +101,29 @@ public final class Connection {
     private var signedIn: (origin: ApiOrigin, bearer: Bearer)?
 
     /// The number of the last attempt. An attempt that another has followed sets no phase.
-    private var attempt = 0
+    /// A refresh that an attempt follows is no longer under way.
+    private var attempt = 0 {
+        didSet { isRefreshing = false }
+    }
 
     /// Where the scene of the app stands, as the connection was last told. A grid that is made
     /// is told it.
     private var scene = LiveGrid.Scene.active
 
-    /// Makes a connection over a transport, a store of bearers, a probe, and the defaults that
-    /// remember the origin. Its live tiles open their sessions over `URLSession`.
+    /// The URL of the origin whose cameras the grid lists.
+    private var listed: String?
+
+    /// What the grid that the connection closed last showed, with the URL of the origin whose
+    /// cameras it listed. The next grid of that origin shows it again. It is kept while the
+    /// connection has that origin, and no longer.
+    private var kept: (origin: String, showing: LiveGrid.Showing)?
+
+    /// Makes a connection over a transport, a store of bearers, a probe, and the values that
+    /// remember the origin and keep the layout of each origin: the defaults of the app. Its
+    /// live tiles open their sessions over `URLSession`.
     public convenience init(
         fetcher: any Fetching, store: any BearerStore, probe: any LocalNetworkProbing,
-        defaults: UserDefaults
+        defaults: any KeptValues
     ) {
         self.init(
             fetcher: fetcher, store: store, probe: probe, defaults: defaults,
@@ -85,13 +131,15 @@ public final class Connection {
     }
 
     /// Makes a connection whose live tiles open their sessions through `sockets` and play
-    /// their sound over the audio of `session`.
+    /// their sound over the audio of `session`. Its grids take their layouts from `layouts`,
+    /// or from `defaults` when it is given none.
     init(
         fetcher: any Fetching, store: any BearerStore, probe: any LocalNetworkProbing,
-        defaults: UserDefaults, sockets: any LiveConnecting, session: any AudioSession,
+        defaults: any KeptValues, sockets: any LiveConnecting, session: any AudioSession,
         downloader: any Downloading = Downloader(),
         exports: URL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("IrisExports", isDirectory: true)
+            .appendingPathComponent("IrisExports", isDirectory: true),
+        layouts: (any LayoutStore)? = nil
     ) {
         self.downloader = downloader
         self.exports = exports
@@ -99,6 +147,7 @@ public final class Connection {
         self.store = store
         self.probe = probe
         self.defaults = defaults
+        self.layouts = layouts ?? DefaultsLayoutStore(defaults: defaults)
         self.sockets = sockets
         self.session = session
         originText = defaults.string(forKey: Self.originKey) ?? ""
@@ -108,7 +157,7 @@ public final class Connection {
     public static func live() -> Connection {
         Connection(
             fetcher: Transport(), store: KeychainStore(), probe: LocalNetworkProbe(),
-            defaults: .standard)
+            defaults: UserDefaults.standard)
     }
 
     /// Connects to the origin of `originText` with the bearer typed as `bearerText`. An empty
@@ -142,6 +191,9 @@ public final class Connection {
     /// Connects to the remembered origin with the bearer saved for it. It does nothing when no
     /// origin is remembered, the remembered text is no origin, or no bearer is saved for it. A
     /// refusal of the Keychain is shown, since the bearer could not be read.
+    ///
+    /// While the connection shows the list of that origin, asked for with that bearer, the
+    /// call is a refresh (`isRefreshing`).
     public func resume() async {
         guard let remembered = defaults.string(forKey: Self.originKey),
             let origin = try? ApiOrigin.parse(text: remembered)
@@ -205,10 +257,30 @@ public final class Connection {
     /// connection, with the bearer of the connection, and the layer it is drawn in. It gives
     /// nothing while no camera list is shown, and for a camera whose id is none.
     ///
-    /// The tile of the main stream of a camera with sound has the switch of that sound, over
-    /// the audio feed of the camera. Its picture is held against the sound once the sound
-    /// plays (`docs/research/15-apple-clients.md` §4).
+    /// A tile of a camera with sound has the switch of that sound, over the audio feed of the
+    /// camera, which opens no session while the sound is off. One pairing places the picture
+    /// and the sound, and the sound plays under the synchronizer of the picture
+    /// (`docs/research/15-apple-clients.md` §4). A view of the main stream holds its picture
+    /// from its first frame. A tile of the grid, on the sub stream, shows its picture on
+    /// arrival until its sound first plays, and makes its audio renderer then.
+    ///
+    /// A view of the main stream is a focused one, which may float: it offers Picture in
+    /// Picture where the platform has it. A tile of the grid offers none.
     public func tile(for camera: Camera, kind: StreamKind) -> LiveTile? {
+        view(of: camera, kind: kind, floats: kind == .main)
+    }
+
+    /// The view of the stream `kind` of `camera` in an open group. It is made as
+    /// `tile(for:kind:)` makes a view of that stream, so a view of the main stream holds
+    /// its picture as a focused one does. It never floats: it offers no Picture in Picture,
+    /// and so keeps no audio of the device for one. Only the focused view floats.
+    func groupView(for camera: Camera, kind: StreamKind) -> LiveTile? {
+        view(of: camera, kind: kind, floats: false)
+    }
+
+    /// The live view of the stream `kind` of `camera`, which offers Picture in Picture when
+    /// it `floats` and the platform has it.
+    private func view(of camera: Camera, kind: StreamKind, floats: Bool) -> LiveTile? {
         guard case .cameras = phase, let signedIn else {
             return nil
         }
@@ -221,18 +293,20 @@ public final class Connection {
             return nil
         }
         let sink = LayerSink()
-        // A view of the main stream is a focused one, which may float.
         let pictureInPicture =
-            kind == .main
+            floats
             ? PictureInPicture(floating: floating(over: sink.layer), session: session) : nil
-        guard kind == .main, camera.hasAudio, let audio = feed(of: .audio) else {
+        guard camera.hasAudio, let audio = feed(of: .audio) else {
             let view = LiveView(feed: picture, taker: pictureInput(of: kind, into: sink))
             return LiveTile(
                 camera: camera, kind: kind, view: view, layer: sink.layer,
                 pictureInPicture: pictureInPicture)
         }
         // The sound plays under the synchronizer of the picture, and one pairing places both.
-        let inputs = pairedInputs(picture: sink, sound: AudioSink(under: sink.synchronizer))
+        let inputs =
+            kind == .main
+            ? pairedInputs(picture: sink, sound: AudioSink(under: sink.synchronizer))
+            : tileInputs(over: sink)
         return LiveTile(
             camera: camera, kind: kind, view: LiveView(feed: picture, taker: inputs.picture),
             layer: sink.layer,
@@ -242,17 +316,48 @@ public final class Connection {
     }
 
     /// Closes the grid, and makes the grid of the camera list when the connection shows one.
+    /// The grid is arranged by the layout kept for the origin, and keeps each change of it
+    /// there. So the layout outlives each grid, and a sign-out, which forgets the bearer
+    /// alone.
+    ///
+    /// What the grid shows is read before the grid is closed, and kept with its origin. The
+    /// grid that is made is told the scene, and then shows what was kept for its origin. A
+    /// phase without a camera list makes no grid and keeps what was kept, so the list after
+    /// a refusal shows it. Once the connection has another origin, or none, it is forgotten.
+    ///
+    /// A grid stands as a list is set only when a refresh answered with other cameras. The
+    /// grid of that list is made in place of it, and takes over the views of the cameras
+    /// that stay, so their sessions run on. A refresh asks the origin of the list that is
+    /// shown with its bearer, so those views play the feeds that the grid would make.
+    ///
+    /// It runs each time the phase is set. A refresh that answers with the cameras that are
+    /// shown sets no phase, so the grid is neither closed nor made.
     private func regrid() {
-        grid?.close()
-        guard case .cameras(let cameras) = phase else {
+        let before = grid
+        if let before, let listed {
+            kept = (listed, before.showing)
+        }
+        let origin = signedIn?.origin
+        if kept?.origin != origin?.url() {
+            kept = nil
+        }
+        guard case .cameras(let cameras) = phase, let origin else {
+            before?.close()
             grid = nil
             return
         }
         grid = LiveGrid(
-            cameras: cameras, cap: LiveGrid.cap,
+            cameras: cameras, cap: LiveGrid.cap, layout: layouts.layout(for: origin),
+            inPlaceOf: before,
             make: { [weak self] camera, kind in self?.tile(for: camera, kind: kind) },
-            recordings: { [weak self] camera in self?.playback(of: camera) })
+            recordings: { [weak self] camera in self?.playback(of: camera) },
+            member: { [weak self] camera, kind in self?.groupView(for: camera, kind: kind) },
+            save: { [layouts] layout in layouts.save(layout, for: origin) })
+        listed = origin.url()
         grid?.moved(to: scene)
+        if let kept {
+            grid?.show(again: kept.showing)
+        }
     }
 
     /// The playback of the recordings of `camera`, fetched at the origin of the connection
@@ -304,12 +409,14 @@ public final class Connection {
     }
 
     /// Asks the daemon to remove `camera`, which the API added, and lists the cameras again
-    /// once it is removed, unless another attempt or a sign-out followed the request. The grid
-    /// of that list holds no tile for the camera, and its feeds close with the grid before. It
-    /// gives the refusal of a removal that failed, which leaves the list as it is. It does
-    /// nothing while no camera list is shown.
+    /// once it is removed, unless another attempt or a sign-out followed the request. That
+    /// list is a refresh, so the list before it stays until the daemon answers. The grid of
+    /// the list that lacks the camera holds no tile for it, and its feeds close with the grid
+    /// before, while the tiles of the other cameras run on. It gives the refusal of a
+    /// removal that failed, which leaves the list as it is. It does nothing while no camera
+    /// list is shown, and nothing for a camera that may not be removed (`Camera.isRemovable`).
     public func remove(_ camera: Camera) async -> Refusal? {
-        guard case .cameras = phase, let signedIn else {
+        guard camera.isRemovable, case .cameras = phase, let signedIn else {
             return nil
         }
         let mine = attempt
@@ -328,8 +435,9 @@ public final class Connection {
     }
 
     /// Lists the cameras of the daemon again, with the origin and the bearer the connection
-    /// has. It counts an attempt, so a list it follows sets no phase. It does nothing once
-    /// the connection has none.
+    /// has. It counts an attempt, so a list it follows sets no phase. While the connection
+    /// shows a camera list, it is a refresh (`isRefreshing`). It does nothing once the
+    /// connection has none.
     private func relist() async {
         guard let signedIn else {
             return
@@ -357,14 +465,28 @@ public final class Connection {
     /// connected is probed first: the system gives that error for a denial of the local
     /// network as for no network. When the probe reaches the daemon, the request runs once
     /// more, and a second failure is shown as it is.
+    ///
+    /// A list of the origin whose list is shown, with the bearer it was asked with, is a
+    /// refresh. The phase stays at the list while its request runs, and `isRefreshing` says
+    /// that it runs. An answer with the cameras that are shown sets no phase, so the grid
+    /// stays as it is. An answer with other cameras sets the phase, which makes the grid
+    /// again around the views of the cameras that stay. A failure is shown as a refusal,
+    /// and a failure as not connected as the wait, and each closes the grid. Any other
+    /// list shows `Phase.connecting` first.
     private func list(_ origin: ApiOrigin, with bearer: Bearer) async {
         let mine = attempt
+        let refreshes = shows(origin, with: bearer)
         signedIn = (origin, bearer)
-        phase = .connecting
+        if refreshes {
+            isRefreshing = true
+        } else {
+            phase = .connecting
+        }
         let request = origin.cameras()
         var outcome = await cameras(request, of: origin, with: bearer)
         if case .failure(let error as URLError) = outcome, error.code == .notConnectedToInternet {
             guard mine == attempt else { return }
+            isRefreshing = false
             phase = .waitingForLocalNetwork
             let (host, port) = Self.endpoint(of: origin)
             let wait = Duration.seconds(request.readIdle())
@@ -380,14 +502,27 @@ public final class Connection {
             }
         }
         guard mine == attempt else { return }
+        isRefreshing = false
         switch outcome {
         case .success(let cameras):
-            phase = .cameras(cameras)
+            // The phase that is set makes the grid again, so the same list sets none.
+            if phase != .cameras(cameras) {
+                phase = .cameras(cameras)
+            }
         case .failure(Denied.localNetwork):
             phase = .refused(.localNetworkDenied)
         case .failure(let error):
             phase = .refused(Refusal(error, origin: origin.url()))
         }
+    }
+
+    /// Whether the connection shows the camera list of `origin`, asked for with `bearer`. A
+    /// list of that origin that is asked for with that bearer is then a refresh.
+    private func shows(_ origin: ApiOrigin, with bearer: Bearer) -> Bool {
+        guard case .cameras = phase, let signedIn else {
+            return false
+        }
+        return listed == origin.url() && signedIn.bearer == bearer
     }
 
     /// What the probe found when the system denies the app the local network.
@@ -414,4 +549,10 @@ public final class Connection {
         let standard: UInt16 = origin.isEncrypted() ? 443 : 80
         return (parts?.host ?? "", parts?.port.flatMap(UInt16.init(exactly:)) ?? standard)
     }
+}
+
+extension Camera {
+    /// Whether the daemon removes the camera when it is asked to: the API added it. A
+    /// camera of the configuration file of the daemon is not removed through the API.
+    public var isRemovable: Bool { provisioned }
 }

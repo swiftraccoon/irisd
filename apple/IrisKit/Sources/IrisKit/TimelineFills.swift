@@ -13,7 +13,8 @@ public struct TimelineFill: Equatable, Sendable {
         case event
         /// An event whose footage is retained.
         case kept
-        /// A step of the timeline model.
+        /// A tick of the timeline: one every five minutes of a window of two hours or less,
+        /// and one every hour of a longer window.
         case tick
         /// The range between the two export marks.
         case range

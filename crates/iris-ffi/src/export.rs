@@ -9,6 +9,7 @@ use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::sync::Arc;
 
 use iris_client::api::{Call, answer};
+use iris_client::export_file::ExportFault;
 use iris_client::{export_file, playback};
 use iris_core::id::{CameraId, StreamKind};
 use iris_core::time::WallUs;
@@ -164,6 +165,21 @@ const _: () = assert!(
     "the scan reads a fragment of each of two tracks every sixth of a second, for a day"
 );
 
+/// The most bytes of the init segment of an export that the check reads. An
+/// init segment holds the description of each track and no sample: the
+/// parameter sets of a picture, the `AudioSpecificConfig` of a sound, and an
+/// edit for each. The bound is far above that, so that it refuses no export
+/// the daemon builds. The daemon serves no recording whose init segment
+/// passes 4 MiB (`MAX_INIT_BYTES`, `crates/iris-api/src/hls.rs`). An export
+/// describes the tracks of two recordings at most, a picture and its sound,
+/// and a mebibyte more covers the boxes around them.
+const MAX_EXPORT_INIT_BYTES: u32 = 9 << 20;
+
+const _: () = assert!(
+    MAX_EXPORT_INIT_BYTES > 2 * (4 << 20),
+    "an export describes two tracks, each from an init segment of 4 MiB at most"
+);
+
 /// Checks that the file at `path` is a whole export of a picture, as
 /// [`export_file::check`] of `iris-client` checks its scan. The binding reads
 /// the file, with the checksum of every fragment verified, and `iris-client`
@@ -171,6 +187,10 @@ const _: () = assert!(
 /// the body short (`docs/research/15-apple-clients.md` §3.11), so a viewer
 /// keeps a file only once this passes. The call reads the whole file, and
 /// Swift makes it off the main thread.
+///
+/// A file whose init segment is longer than 9 MiB is no export of the
+/// daemon. It is refused as a file damaged at its first byte, and its init
+/// segment is not read into memory.
 ///
 /// # Errors
 ///
@@ -188,8 +208,6 @@ const _: () = assert!(
 /// let unread = "reading the export failed: ";
 /// assert!(shown.is_some_and(|text| text.starts_with(unread)));
 /// ```
-///
-/// [`ExportFault`]: iris_client::export_file::ExportFault
 #[uniffi::export]
 #[expect(
     clippy::needless_pass_by_value,
@@ -201,22 +219,32 @@ pub fn check_export_file(path: String) -> Result<(), ClientError> {
 
 /// [`check_export_file`] with a scan of at most `limit` fragments.
 fn check_file_within(path: &str, limit: usize) -> Result<(), ClientError> {
-    let read = |path: &str| -> io::Result<(Vec<u8>, ScanReport)> {
+    // The init segment and the scan of the file, or nothing for a file
+    // whose init segment passes the bound, which is not read.
+    let read = |path: &str| -> io::Result<Option<(Vec<u8>, ScanReport)>> {
         let mut file = File::open(path)?;
         let options = ScanOptions {
             verify_crc: true,
             collect_samples: false,
         };
         let report = scan_with_limit(&file, options, limit)?;
+        if report.init_len > MAX_EXPORT_INIT_BYTES {
+            return Ok(None);
+        }
         let mut init = Vec::new();
         file.seek(SeekFrom::Start(0))?;
         file.take(u64::from(report.init_len))
             .read_to_end(&mut init)?;
-        Ok((init, report))
+        Ok(Some((init, report)))
     };
-    let (init, report) = read(path).map_err(|error| ClientError::File {
+    let read = read(path).map_err(|error| ClientError::File {
         message: format!("reading the export failed: {error}"),
     })?;
+    // The scan takes any `ftyp` and `moov` as an init segment. One past the
+    // bound is that of no export, so no byte of the file counts as sound.
+    let Some((init, report)) = read else {
+        return Err(ExportFault::Damaged { offset: 0 }.into());
+    };
     Ok(export_file::check(&init, &report)?)
 }
 
@@ -362,6 +390,41 @@ mod tests {
         let file = Kept::holding(&export()[..2].concat());
         let refused = check_export_file(file.path()).expect_err("a refusal");
         assert!(matches!(refused, ClientError::File { .. }), "{refused:?}");
+    }
+
+    /// The parts of [`export`] with a `free` box at the end of the `moov` of
+    /// the init segment, which makes the init segment `len` bytes long.
+    fn export_with_init_of(len: usize) -> Vec<Vec<u8>> {
+        let size = |at: &[u8]| -> usize {
+            let size: [u8; 4] = at[..4].try_into().expect("four bytes");
+            u32::from_be_bytes(size) as usize
+        };
+        let mut parts = export();
+        let init = &mut parts[0];
+        let moov = size(init);
+        assert_eq!(moov + size(&init[moov..]), init.len());
+        let padding = u32::try_from(len - init.len()).expect("a padding of 32 bits");
+        let grown = u32::try_from(len - moov).expect("a box of 32 bits");
+        init[moov..moov + 4].copy_from_slice(&grown.to_be_bytes());
+        init.extend_from_slice(&padding.to_be_bytes());
+        init.extend_from_slice(b"free");
+        init.resize(len, 0);
+        parts
+    }
+
+    #[test]
+    fn an_export_file_with_an_init_segment_as_long_as_the_bound_passes() {
+        let parts = export_with_init_of(MAX_EXPORT_INIT_BYTES as usize);
+        assert_eq!(file_refusal(&parts), None);
+    }
+
+    #[test]
+    fn an_export_file_with_an_init_segment_past_the_bound_is_no_export() {
+        let parts = export_with_init_of(MAX_EXPORT_INIT_BYTES as usize + 1);
+        assert_eq!(
+            file_refusal(&parts).as_deref(),
+            Some("the export is damaged at byte 0")
+        );
     }
 
     #[test]

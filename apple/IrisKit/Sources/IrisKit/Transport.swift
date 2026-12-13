@@ -1,5 +1,6 @@
 import Foundation
 import IrisFFI
+import Synchronization
 
 /// The URL that `text` names, as Foundation parses it. A request of `iris-client` names a URL
 /// that parses, so the refusal here guards a text of another source.
@@ -12,6 +13,14 @@ func parsed(_ text: String) throws -> URL {
     return url
 }
 
+extension URLRequest {
+    /// Carries `bearer` in the `Authorization` header, as each request of the viewer and
+    /// the handshake of each live session do.
+    mutating func authorize(with bearer: Bearer) {
+        setValue("Bearer \(bearer.token)", forHTTPHeaderField: "Authorization")
+    }
+}
+
 /// The request that `URLSession` sends for `request`, a request that `iris-client` built. It
 /// takes the method and the URL of `request`, carries `bearer` in `Authorization`, and waits
 /// as long as `request` says for the answer to make progress. It carries the body of
@@ -22,7 +31,7 @@ func urlRequest(for request: HttpRequest, bearer: Bearer) throws -> URLRequest {
     var sent = URLRequest(url: try parsed(request.url()))
     sent.httpMethod = request.method()
     sent.timeoutInterval = request.readIdle()
-    sent.setValue("Bearer \(bearer.token)", forHTTPHeaderField: "Authorization")
+    sent.authorize(with: bearer)
     // With no content coding, the length an answer declares is the length of its body.
     sent.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
     // A body of `iris-client` is JSON.
@@ -103,13 +112,247 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate {
     }
 }
 
+/// The configuration of every session of the viewer: one that keeps no cookie and no cache,
+/// in memory or on disk, and does not wait for connectivity.
+func sessionConfiguration() -> URLSessionConfiguration {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpCookieStorage = nil
+    configuration.httpShouldSetCookies = false
+    configuration.urlCache = nil
+    configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+    configuration.waitsForConnectivity = false
+    return configuration
+}
+
+/// What the head of an answer says before any of its body is read.
+struct Answered {
+    /// The head, as a check of `iris-client` takes it.
+    let head: AnswerHead
+    /// How much of the body the rule of the request reads, or nothing when it reads none.
+    let limit: Limit?
+    /// Whether the answer carries a content coding other than `identity`.
+    let coded: Bool
+    /// The length that the answer declares for its body, or a negative number when it
+    /// declares none.
+    let declared: Int64
+}
+
+/// What `response` says of the answer to `request`. The final URL of an answer that names
+/// none is the URL of `request`. The limit of the body is the one that the rule of
+/// `request` sets for an answer of that status and content type.
+///
+/// - Throws: `URLError(.badServerResponse)` when `response` is no answer of HTTP, or its
+///   status is no status of HTTP.
+func answered(_ response: URLResponse, to request: HttpRequest) throws -> Answered {
+    guard let answer = response as? HTTPURLResponse,
+        let status = UInt16(exactly: answer.statusCode)
+    else {
+        throw URLError(.badServerResponse)
+    }
+    let contentType = headerText(answer.value(forHTTPHeaderField: "Content-Type"))
+    let head = AnswerHead(
+        status: status, contentType: contentType,
+        finalUrl: answer.url?.absoluteString ?? request.url())
+    return Answered(
+        head: head, limit: limit(of: request.bodyToRead(status: status, contentType: contentType)),
+        coded: carriesCoding(answer), declared: answer.expectedContentLength)
+}
+
+/// The end of a task of the platform, for the one call that awaits it. A task can end before
+/// the call waits, as one that is cancelled before it is started does, so the end is kept
+/// until the call takes it.
+final class TaskEnd<Value: Sendable>: Sendable {
+    private enum State {
+        /// The task has not ended, and no call waits.
+        case open
+        /// A call waits for the end.
+        case awaited(CheckedContinuation<Value, any Error>)
+        /// The task ended so, before a call waited.
+        case ended(Result<Value, any Error>)
+        /// The call that waited has the end.
+        case taken
+    }
+
+    private let state = Mutex(State.open)
+
+    /// The end of `task`. This starts the task, unless the task has ended.
+    ///
+    /// - Throws: the error that the task ended with.
+    func value(of task: URLSessionTask) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            let ended: Result<Value, any Error>? = state.withLock { state in
+                if case .ended(let result) = state {
+                    state = .taken
+                    return result
+                }
+                state = .awaited(continuation)
+                return nil
+            }
+            if let ended {
+                continuation.resume(with: ended)
+            } else {
+                task.resume()
+            }
+        }
+    }
+
+    /// Ends the task as `result`. The first end stands: a later one does nothing.
+    func set(_ result: Result<Value, any Error>) {
+        let waiting: CheckedContinuation<Value, any Error>? = state.withLock { state in
+            switch state {
+            case .open:
+                state = .ended(result)
+                return nil
+            case .awaited(let continuation):
+                state = .taken
+                return continuation
+            case .ended, .taken:
+                return nil
+            }
+        }
+        waiting?.resume(with: result)
+    }
+}
+
+/// One request of the transport: the delegate of its task. It decides at the head of the
+/// answer what is read of the body, and holds the body in the pieces the session hands over.
+private final class Exchange: NSObject, URLSessionDataDelegate, Sendable {
+    /// How far an exchange is.
+    private enum Stage {
+        /// No head has arrived.
+        case asked
+        /// The body of the answer is read and held, up to `limit`.
+        case reading(Answered, limit: Limit)
+        /// The exchange ends so, whatever else the task does.
+        case decided(Result<Received, any Error>)
+    }
+
+    private struct State {
+        var stage = Stage.asked
+        /// The pieces of the body that arrived, in order.
+        var body = Data()
+    }
+
+    private let request: HttpRequest
+    private let state = Mutex(State())
+    private let end = TaskEnd<Received>()
+
+    /// Makes the exchange of `request`.
+    init(request: HttpRequest) {
+        self.request = request
+    }
+
+    /// The answer of `task`, which this starts: the task of the request, with this exchange
+    /// as its delegate.
+    ///
+    /// - Throws: what `Fetching.send(_:bearer:)` throws.
+    func received(from task: URLSessionTask) async throws -> Received {
+        try await end.value(of: task)
+    }
+
+    /// The stage of an exchange whose answer has the head `response`. The body is read when
+    /// the rule of the request reads it, the answer is not coded, and it declares no length
+    /// past the limit. A coded answer fails the exchange when the body is required.
+    private func stage(at response: URLResponse) -> Stage {
+        let answered: Answered
+        do {
+            answered = try IrisKit.answered(response, to: request)
+        } catch {
+            return .decided(.failure(error))
+        }
+        let unread = Stage.decided(.success(Received(head: answered.head, body: nil)))
+        guard let limit = answered.limit else {
+            return unread
+        }
+        if answered.coded {
+            return limit.required ? .decided(.failure(URLError(.cannotDecodeContentData))) : unread
+        }
+        if answered.declared >= 0, UInt64(answered.declared) > limit.max {
+            return unread
+        }
+        return .reading(answered, limit: limit)
+    }
+
+    /// The head decides. The task goes on when the body is read, and ends with none of its
+    /// body read otherwise.
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+    ) {
+        let decided = stage(at: response)
+        state.withLock { $0.stage = decided }
+        if case .reading = decided {
+            completionHandler(.allow)
+        } else {
+            completionHandler(.cancel)
+        }
+    }
+
+    /// Holds one piece of the body. A piece that carries the body past its limit ends the
+    /// task, and the body is held as nothing.
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let past = state.withLock { state in
+            guard case .reading(let answered, let limit) = state.stage else {
+                return false
+            }
+            guard UInt64(state.body.count) + UInt64(data.count) <= limit.max else {
+                state.stage = .decided(.success(Received(head: answered.head, body: nil)))
+                state.body = Data()
+                return true
+            }
+            state.body.append(data)
+            return false
+        }
+        if past {
+            dataTask.cancel()
+        }
+    }
+
+    /// The end of the task is the end of the exchange.
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?
+    ) {
+        let (stage, body) = state.withLock { state in
+            defer { state.body = Data() }
+            return (state.stage, state.body)
+        }
+        end.set(Result { try Self.outcome(of: stage, body: body, error: error) })
+    }
+
+    /// What a task that ended at `stage` with `error` comes to, with `body` held of its
+    /// answer. A body that was read is whole when the task ended without an error at the
+    /// length the answer declared: `URLSession` can end a body cut short without an error.
+    /// A body that is not whole fails the exchange when it is required, and is held as
+    /// nothing otherwise.
+    private static func outcome(
+        of stage: Stage, body: Data, error: (any Error)?
+    ) throws -> Received {
+        switch stage {
+        case .asked:
+            throw error ?? URLError(.badServerResponse)
+        case .decided(let result):
+            return try result.get()
+        case .reading(let answered, let limit):
+            let cutShort = answered.declared >= 0 && Int64(body.count) != answered.declared
+            guard let failure = error ?? (cutShort ? URLError(.networkConnectionLost) : nil)
+            else {
+                return Received(head: answered.head, body: body)
+            }
+            guard limit.required else {
+                return Received(head: answered.head, body: nil)
+            }
+            throw failure
+        }
+    }
+}
+
 /// The transport of the viewer over `URLSession`. It applies the policy that `iris-client`
 /// asks of a transport (`docs/research/15-apple-clients.md` §5):
 ///
 /// - It follows no redirect, so a status of the 300s is the answer, which the check refuses.
 /// - It reads of a body what the request says, by `bodyToRead(status:contentType:)`. It holds
 ///   a body only whole and within its limit. It stops at a declared length past the limit, or
-///   at the first byte past it.
+///   at the first piece of the body that carries a byte past it.
 /// - It asks for no content coding and refuses an answer that carries one, since the platform
 ///   would decode it and the length it declared would not be that of the bytes held.
 /// - It waits for progress as long as the request says.
@@ -119,72 +362,19 @@ public final class Transport: Fetching, Sendable {
 
     /// Makes a transport, whose session no other code shares.
     public init() {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.waitsForConnectivity = false
         session = URLSession(
-            configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+            configuration: sessionConfiguration(), delegate: NoRedirects(), delegateQueue: nil)
     }
 
     public func send(_ request: HttpRequest, bearer: Bearer) async throws -> Received {
-        let sent = try urlRequest(for: request, bearer: bearer)
-        let (bytes, response) = try await session.bytes(for: sent)
-        guard let answer = response as? HTTPURLResponse,
-            let status = UInt16(exactly: answer.statusCode)
-        else {
-            bytes.task.cancel()
-            throw URLError(.badServerResponse)
+        let task = session.dataTask(with: try urlRequest(for: request, bearer: bearer))
+        let exchange = Exchange(request: request)
+        // The session answers the redirects of the task, which the exchange leaves to it.
+        task.delegate = exchange
+        return try await withTaskCancellationHandler {
+            try await exchange.received(from: task)
+        } onCancel: {
+            task.cancel()
         }
-        let contentType = headerText(answer.value(forHTTPHeaderField: "Content-Type"))
-        let head = AnswerHead(
-            status: status, contentType: contentType,
-            finalUrl: answer.url?.absoluteString ?? request.url())
-        let read = request.bodyToRead(status: status, contentType: contentType)
-        guard let limit = limit(of: read) else {
-            bytes.task.cancel()
-            return Received(head: head, body: nil)
-        }
-        do {
-            if carriesCoding(answer) {
-                bytes.task.cancel()
-                throw URLError(.cannotDecodeContentData)
-            }
-            let body = try await held(bytes, declared: answer.expectedContentLength, limit: limit)
-            return Received(head: head, body: body)
-        } catch {
-            guard limit.required else {
-                return Received(head: head, body: nil)
-            }
-            throw error
-        }
-    }
-
-    /// The whole body that `bytes` gives, or nothing when it is longer than the limit. A
-    /// `declared` length past the limit is not read at all.
-    ///
-    /// - Throws: the error of the read, or `URLError(.networkConnectionLost)` when the bytes
-    ///   end before the declared length: `URLSession` can end them there without an error.
-    private func held(
-        _ bytes: URLSession.AsyncBytes, declared: Int64, limit: Limit
-    ) async throws -> Data? {
-        if declared >= 0, UInt64(declared) > limit.max {
-            bytes.task.cancel()
-            return nil
-        }
-        var body = Data()
-        for try await byte in bytes {
-            if UInt64(body.count) == limit.max {
-                bytes.task.cancel()
-                return nil
-            }
-            body.append(byte)
-        }
-        if declared >= 0, Int64(body.count) != declared {
-            throw URLError(.networkConnectionLost)
-        }
-        return body
     }
 }

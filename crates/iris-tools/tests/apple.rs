@@ -9,10 +9,11 @@
 )]
 
 use std::ffi::OsString;
-use std::fs::{self, Permissions};
-use std::path::Path;
+use std::fs::{self, File, Permissions};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 use std::{env, io};
 
 use tempfile::TempDir;
@@ -24,7 +25,12 @@ use tempfile::TempDir;
 /// list of one paired physical iPhone named `DEVICE-1`, to the file its last
 /// argument names, and writes no file when `FAKE_NO_LIST` is set.
 /// `xcrun devicectl device copy to` copies the file its `--source` names to
-/// the file `handed-file`. The script
+/// the file `handed-file`. `xcrun simctl` prints `FAKE_SIMULATORS`, or a list
+/// of one iPhone simulator named `SIM-1`. `xcodebuild test` writes its working
+/// directory to the file `tested-in`, prints `FAKE_TEST_OUTPUT`, and makes
+/// the result bundle that its last argument names unless `FAKE_NO_BUNDLE` is
+/// set. `xcrun xcresulttool` prints `FAKE_SUMMARY`, or the summary of a run
+/// in which three tests passed and one was skipped. The script
 /// appends its name and arguments to the file `calls` beside it, and the
 /// three variables of the Apple build to the file `environment`. `swift
 /// test` appends the two variables of the live check to the file `live`.
@@ -35,13 +41,19 @@ use tempfile::TempDir;
 /// as a mark.
 /// `cargo locate-project` prints a manifest beside the script. `cargo tree`
 /// prints `FAKE_TREE`, or a clean graph. `cargo rustc` writes the library of
-/// its target, `cargo run` writes the three files the generator does, and
-/// `lipo` and `xcodebuild` write what their last argument names. A call
+/// its target, which holds `FAKE_LIBRARY`, or the name of the target. `cargo
+/// run` writes the three files the generator does, and `lipo` and
+/// `xcodebuild` write what their last argument names. `xcodebuild
+/// -create-xcframework` copies each library it is given into the framework,
+/// under the number of the library. It writes the property list of the
+/// framework with a library for each word of `FAKE_LIBRARY_ORDER`, in that
+/// order, when that is set. A call
 /// whose name and first argument are `FAKE_FAIL` exits with 7, and so does a
 /// call whose name and arguments start with `FAKE_FAIL_AT`. A call whose name
 /// and first argument are `FAKE_WARN` prints the warning of a compiler to its
 /// standard output and goes on, and one named by `FAKE_WARN_ON_STDERR`
-/// prints it to its standard error.
+/// prints it to its standard error. One named by `FAKE_NOTICE_ON_STDERR`
+/// prints a line that warns of nothing to its standard error.
 const SCRIPT: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 name=$(basename "$0")
@@ -55,6 +67,9 @@ fi
 if [ "$FAKE_WARN_ON_STDERR" = "$name $1" ]; then
     echo "Sources/View.swift:7:3: warning: a value is never read" >&2
 fi
+if [ "$FAKE_NOTICE_ON_STDERR" = "$name $1" ]; then
+    echo "note: a line that warns of nothing" >&2
+fi
 if [ "$FAKE_FAIL" = "$name $1" ]; then
     exit 7
 fi
@@ -65,13 +80,17 @@ if [ -n "$FAKE_FAIL_AT" ]; then
 fi
 iphone='{"deviceType":"iPhone","reality":"physical","udid":"DEVICE-1"}'
 paired='{"connectionProperties":{"pairingState":"paired"},"hardwareProperties":'
+simulator='"deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-1"'
+simulators='{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-2":['
+simulators="$simulators{$simulator,\"state\":\"Shutdown\",\"udid\":\"SIM-1\"}]}}"
+summary='{"result":"Passed","totalTestCount":4,"passedTests":3,"failedTests":0,"skippedTests":1}'
 for last; do :; done
 case "$name $1" in
     "cargo locate-project") echo "$here/Cargo.toml" ;;
     "cargo tree") printf '%s\n' "${FAKE_TREE:-iris-ffi v0.1.0}" ;;
     "cargo rustc")
         mkdir -p "$CARGO_TARGET_DIR/$last/release"
-        echo "$last" > "$CARGO_TARGET_DIR/$last/release/libiris_ffi.a"
+        echo "${FAKE_LIBRARY:-$last}" > "$CARGO_TARGET_DIR/$last/release/libiris_ffi.a"
         ;;
     "cargo run")
         mkdir -p "$last"
@@ -85,7 +104,27 @@ case "$name $1" in
         ;;
     "xcodebuild -create-xcframework")
         mkdir -p "$last"
-        echo "the plist" > "$last/Info.plist"
+        if [ -n "$FAKE_LIBRARY_ORDER" ]; then
+            {
+                printf '<plist>\n\t<array>\n'
+                for library in $FAKE_LIBRARY_ORDER; do
+                    printf '\t\t<dict>\n\t\t\t<string>%s</string>\n\t\t</dict>\n' "$library"
+                done
+                printf '\t</array>\n</plist>\n'
+            } > "$last/Info.plist"
+        else
+            echo "the plist" > "$last/Info.plist"
+        fi
+        before=""
+        count=0
+        for argument; do
+            if [ "$before" = "-library" ]; then
+                count=$((count + 1))
+                mkdir -p "$last/$count"
+                cp "$argument" "$last/$count/libiris_ffi.a"
+            fi
+            before=$argument
+        done
         ;;
     "security find-certificate")
         printf '%s\n' "-----BEGIN CERTIFICATE-----" "one" "-----END CERTIFICATE-----"
@@ -104,6 +143,17 @@ case "$name $1" in
             if [ -n "$FAKE_NOTE" ]; then
                 printf '%s\n' "$FAKE_NOTE" >> "$IRIS_LIVE_PASSED"
             fi
+        fi
+        ;;
+    "xcrun simctl") printf '%s\n' "${FAKE_SIMULATORS:-$simulators}" ;;
+    "xcrun xcresulttool") printf '%s\n' "${FAKE_SUMMARY:-$summary}" ;;
+    "xcodebuild test")
+        pwd -P > "$here/tested-in"
+        if [ -n "$FAKE_TEST_OUTPUT" ]; then
+            printf '%s\n' "$FAKE_TEST_OUTPUT"
+        fi
+        if [ -z "$FAKE_NO_BUNDLE" ]; then
+            mkdir -p "$last"
         fi
         ;;
     "xcrun devicectl")
@@ -202,18 +252,19 @@ fn run_in(dir: TempDir, variables: &[(&str, &str)]) -> Run {
     run_step_in(dir, "ffi", variables)
 }
 
-/// Runs the step `step` of `iris-tools apple` in `dir` with the script first
-/// on the search path, `dir` as the home directory, and `variables` set.
-fn run_step_in(dir: TempDir, step: &str, variables: &[(&str, &str)]) -> Run {
-    let mut path = OsString::from(dir.path());
+/// The command that runs the step `step` of `iris-tools apple` in `dir` with
+/// the script first on the search path, `dir` as the home directory, and
+/// `variables` set.
+fn step_in(dir: &Path, step: &str, variables: &[(&str, &str)]) -> Command {
+    let mut path = OsString::from(dir);
     path.push(":");
     path.push(env::var_os("PATH").unwrap_or_default());
     let mut command = Command::new(env!("CARGO_BIN_EXE_iris-tools"));
     command
         .args(["apple", step])
-        .current_dir(dir.path())
+        .current_dir(dir)
         .env("PATH", path)
-        .env("HOME", dir.path())
+        .env("HOME", dir)
         .env_remove("IPHONEOS_DEPLOYMENT_TARGET")
         .env_remove("MACOSX_DEPLOYMENT_TARGET")
         .env_remove("CARGO_TARGET_DIR")
@@ -225,6 +276,29 @@ fn run_step_in(dir: TempDir, step: &str, variables: &[(&str, &str)]) -> Run {
         .env_remove("IRISD_API")
         .env_remove("IRISD_TOKEN")
         .envs(variables.iter().copied());
+    command
+}
+
+/// Runs the step `step` of `iris-tools apple` in `dir`, as `step_in` sets
+/// it up.
+fn run_step_in(dir: TempDir, step: &str, variables: &[(&str, &str)]) -> Run {
+    let mut command = step_in(dir.path(), step, variables);
+    let output = run_in_turn(dir.path(), &mut command).unwrap();
+    Run { dir, output }
+}
+
+/// Runs the step `step` of `iris-tools apple` in `dir`, as `step_in` sets
+/// it up, with a standard error that takes no write: a pipe that no one
+/// reads.
+fn run_step_with_a_closed_standard_error(
+    dir: TempDir,
+    step: &str,
+    variables: &[(&str, &str)],
+) -> Run {
+    let (reader, writer) = io::pipe().unwrap();
+    drop(reader);
+    let mut command = step_in(dir.path(), step, variables);
+    command.stderr(writer);
     let output = run_in_turn(dir.path(), &mut command).unwrap();
     Run { dir, output }
 }
@@ -250,11 +324,28 @@ fn a_packaged_binding_ends_with_its_line() {
 }
 
 #[test]
-fn the_graph_is_listed_for_the_binding_alone_on_an_apple_target() {
+fn the_graph_is_listed_for_the_binding_alone_on_each_target_it_is_built_for() {
     let run = run(&[]);
     assert_eq!(
         run.lines("calls")[1],
-        "cargo tree --locked -p iris-ffi -e normal,build --target aarch64-apple-ios --prefix none"
+        "cargo tree --locked -p iris-ffi -e normal,build --target aarch64-apple-ios --target \
+         aarch64-apple-ios-sim --target x86_64-apple-ios --target aarch64-apple-darwin --target \
+         x86_64-apple-darwin --prefix none"
+    );
+}
+
+#[test]
+fn a_forbidden_crate_in_the_graph_of_a_later_target_stops_before_any_build() {
+    let run = run(&[(
+        "FAKE_TREE",
+        "iris-ffi v0.1.0\nurl v2.5.8\n\niris-ffi v0.1.0\nurl v2.5.8\ncc v1.2.60",
+    )]);
+    assert_eq!(
+        (run.standard_error().as_str(), run.steps().len()),
+        (
+            "Error: apple-ffi: the graph of the binding holds a networking, TLS, or C crate: cc\n",
+            2
+        )
     );
 }
 
@@ -327,7 +418,7 @@ fn the_framework_takes_the_three_libraries_each_with_the_headers() {
              -headers {TARGET}/package/headers \
              -library {TARGET}/package/macos/libiris_ffi.a \
              -headers {TARGET}/package/headers \
-             -output ROOT/apple/IrisKit/Generated/iris_ffiFFI.xcframework"
+             -output {TARGET}/package/generated/iris_ffiFFI.xcframework"
         )
     );
 }
@@ -411,6 +502,197 @@ fn a_file_packaged_by_an_earlier_run_is_removed() {
     fs::write(&stale, "stale").unwrap();
     let run = run_in(dir, &[]);
     assert_eq!((run.output.status.code(), stale.exists()), (Some(0), false));
+}
+
+/// The package of the binding, from the root of the workspace.
+const GENERATED: &str = "apple/IrisKit/Generated";
+
+/// The library of the device in the package, as the stand-in for
+/// `xcodebuild` copies it there.
+const DEVICE_LIBRARY: &str = "apple/IrisKit/Generated/iris_ffiFFI.xcframework/1/libiris_ffi.a";
+
+/// An instant before any run, which the tests give the package as its
+/// modification time. A file that still has it was not written again.
+fn long_before() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)
+}
+
+/// What is at `path` and everything under it, each directory before what it
+/// holds.
+fn tree(path: &Path) -> Vec<PathBuf> {
+    let mut found = vec![path.to_owned()];
+    if path.is_dir() {
+        let mut inside: Vec<PathBuf> = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        inside.sort();
+        for entry in inside {
+            found.extend(tree(&entry));
+        }
+    }
+    found
+}
+
+/// Runs `iris-tools apple ffi` in an empty workspace, and gives every file
+/// and directory of the package it left the modification time
+/// `long_before`.
+fn packaged_long_before() -> Run {
+    let run = run(&[]);
+    for path in tree(&run.dir.path().join(GENERATED)) {
+        let file = File::open(path).unwrap();
+        file.set_modified(long_before()).unwrap();
+    }
+    run
+}
+
+/// The files and directories of the package of `run` that were written
+/// since `packaged_long_before` left it, each from the root of the workspace.
+fn written_again(run: &Run) -> Vec<String> {
+    tree(&run.dir.path().join(GENERATED))
+        .iter()
+        .filter(|path| fs::metadata(path).unwrap().modified().unwrap() != long_before())
+        .map(|path| {
+            path.strip_prefix(run.dir.path())
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_package_holds_the_swift_beside_the_framework_of_the_three_libraries() {
+    let run = run(&[]);
+    let package = run.dir.path().join(GENERATED);
+    let held: Vec<String> = tree(&package)
+        .iter()
+        .map(|path| {
+            path.strip_prefix(&package)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        held,
+        [
+            "",
+            "IrisFFI",
+            "IrisFFI/iris_ffi.swift",
+            "iris_ffiFFI.xcframework",
+            "iris_ffiFFI.xcframework/1",
+            "iris_ffiFFI.xcframework/1/libiris_ffi.a",
+            "iris_ffiFFI.xcframework/2",
+            "iris_ffiFFI.xcframework/2/libiris_ffi.a",
+            "iris_ffiFFI.xcframework/3",
+            "iris_ffiFFI.xcframework/3/libiris_ffi.a",
+            "iris_ffiFFI.xcframework/Info.plist",
+        ]
+    );
+}
+
+#[test]
+fn a_second_run_with_the_same_outputs_leaves_the_modification_times() {
+    let first = packaged_long_before();
+    let second = run_in(first.dir, &[]);
+    assert_eq!(
+        (second.output.status.code(), written_again(&second)),
+        (Some(0), Vec::new())
+    );
+}
+
+#[test]
+fn a_second_run_with_the_same_outputs_says_that_the_binding_is_the_same() {
+    let first = run(&[]);
+    let second = run_in(first.dir, &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&second.output.stdout),
+        "apple-ffi: the binding is the same as the one packaged, which stays as it is\n"
+    );
+}
+
+#[test]
+fn a_second_run_whose_framework_lists_its_libraries_in_another_order_is_the_same() {
+    let first = run(&[("FAKE_LIBRARY_ORDER", "ios macos simulator")]);
+    let second = run_in(first.dir, &[("FAKE_LIBRARY_ORDER", "simulator ios macos")]);
+    assert_eq!(
+        String::from_utf8_lossy(&second.output.stdout),
+        "apple-ffi: the binding is the same as the one packaged, which stays as it is\n"
+    );
+}
+
+#[test]
+fn a_second_run_whose_framework_lists_another_library_replaces_the_package() {
+    let first = run(&[("FAKE_LIBRARY_ORDER", "ios macos simulator")]);
+    let second = run_in(first.dir, &[("FAKE_LIBRARY_ORDER", "ios macos watch")]);
+    assert_eq!(
+        String::from_utf8_lossy(&second.output.stdout),
+        "apple-ffi: the binding packaged\n"
+    );
+}
+
+#[test]
+fn a_run_with_a_changed_library_replaces_the_package() {
+    let first = packaged_long_before();
+    let second = run_in(first.dir, &[("FAKE_LIBRARY", "changed")]);
+    assert_eq!(
+        (
+            second.file(DEVICE_LIBRARY).as_deref(),
+            written_again(&second).len()
+        ),
+        (Some("changed\n"), 11)
+    );
+}
+
+#[test]
+fn a_run_with_a_changed_library_says_that_the_binding_is_packaged() {
+    let first = run(&[]);
+    let second = run_in(first.dir, &[("FAKE_LIBRARY", "changed")]);
+    assert_eq!(
+        String::from_utf8_lossy(&second.output.stdout),
+        "apple-ffi: the binding packaged\n"
+    );
+}
+
+#[test]
+fn a_file_missing_from_the_package_is_put_back() {
+    let first = run(&[]);
+    let plist = format!("{GENERATED}/iris_ffiFFI.xcframework/Info.plist");
+    fs::remove_file(first.dir.path().join(&plist)).unwrap();
+    let second = run_in(first.dir, &[]);
+    assert_eq!(second.file(&plist).as_deref(), Some("the plist\n"));
+}
+
+#[test]
+fn a_framework_that_fails_leaves_the_package_of_an_earlier_run() {
+    let first = packaged_long_before();
+    let second = run_in(
+        first.dir,
+        &[("FAKE_FAIL", "xcodebuild -create-xcframework")],
+    );
+    assert_eq!(
+        (second.output.status.code(), written_again(&second)),
+        (Some(1), Vec::new())
+    );
+}
+
+#[test]
+fn a_file_the_package_has_beyond_the_binding_is_removed() {
+    let first = run(&[]);
+    let beyond = first
+        .dir
+        .path()
+        .join(GENERATED)
+        .join("IrisFFI/beyond.swift");
+    fs::write(&beyond, "beyond").unwrap();
+    let second = run_in(first.dir, &[]);
+    assert_eq!(
+        (second.output.status.code(), beyond.exists()),
+        (Some(0), false)
+    );
 }
 
 #[test]
@@ -551,7 +833,9 @@ fn a_checked_tree_ends_with_its_line() {
         ),
         (
             Some(0),
-            "apple-ffi: the binding packaged\napple-check: the Swift tree checked\n"
+            "apple-ffi: the binding packaged\n\
+             apple-check: 3 tests of the package passed in an iOS simulator, 1 skipped\n\
+             apple-check: the Swift tree checked\n"
         )
     );
 }
@@ -575,10 +859,10 @@ fn the_package_is_tested_once_its_swift_is_linted() {
 }
 
 #[test]
-fn the_project_is_generated_once_the_package_is_tested() {
+fn the_project_is_generated_once_the_package_is_tested_in_the_simulator() {
     let run = check(&[]);
     assert_eq!(
-        run.lines("calls")[13],
+        run.lines("calls")[16],
         "xcodegen generate --quiet --spec ROOT/apple/project.yml"
     );
 }
@@ -590,7 +874,7 @@ fn the_app_is_built_signed_for_macos_the_simulator_then_ios() {
                  Release -derivedDataPath ROOT/target/apple-xcode -allowProvisioningUpdates \
                  -allowProvisioningDeviceRegistration -destination";
     assert_eq!(
-        run.lines("calls")[14..],
+        run.lines("calls")[17..],
         [
             format!("{build} generic/platform=macOS build"),
             format!("{build} generic/platform=iOS Simulator build"),
@@ -626,7 +910,7 @@ fn a_project_that_cannot_be_generated_stops_the_check() {
         (run.standard_error().as_str(), run.steps().len()),
         (
             "Error: apple-check: generating the Xcode project failed (exit status: 7)\n",
-            14
+            17
         )
     );
 }
@@ -643,8 +927,9 @@ fn a_build_of_the_app_that_fails_stops_the_check() {
         (
             "Error: apple-check: building the app for generic/platform=macOS failed (exit \
              status: 7)\n",
-            15,
-            "apple-ffi: the binding packaged\n"
+            18,
+            "apple-ffi: the binding packaged\n\
+             apple-check: 3 tests of the package passed in an iOS simulator, 1 skipped\n"
         )
     );
 }
@@ -689,6 +974,302 @@ fn tests_that_fail_stop_the_check() {
             "apple-ffi: the binding packaged\n"
         )
     );
+}
+
+/// What `run` wrote to its standard error, with the path of the workspace
+/// written as `ROOT`.
+fn error_under_root(run: &Run) -> String {
+    run.standard_error()
+        .replace(run.dir.path().to_str().unwrap(), "ROOT")
+}
+
+/// How the error of the tests in the simulator starts.
+const IN_SIMULATOR: &str = "Error: apple-check: the tests of the package in an iOS simulator: ";
+
+/// How the error of the tests in the simulator ends: where the log and the
+/// result bundle are.
+const LEFT: &str = "; see the log ROOT/target/apple-simulator/xcodebuild.log and the result \
+                    bundle ROOT/target/apple-simulator/tests.xcresult\n";
+
+/// The summary of a result bundle that says `result` and counts `failed`
+/// failed tests among `total`.
+fn summary_of(result: &str, total: u64, failed: u64) -> String {
+    serde_json::json!({
+        "result": result,
+        "totalTestCount": total,
+        "passedTests": total - failed,
+        "failedTests": failed,
+        "skippedTests": 0,
+    })
+    .to_string()
+}
+
+#[test]
+fn the_simulators_are_listed_once_the_package_is_tested_on_the_mac() {
+    let run = check(&[]);
+    assert_eq!(
+        run.lines("calls")[13],
+        "xcrun simctl list devices available --json"
+    );
+}
+
+#[test]
+fn the_package_is_tested_in_the_listed_simulator_with_a_result_bundle() {
+    let run = check(&[]);
+    assert_eq!(
+        run.lines("calls")[14],
+        "xcodebuild test -scheme IrisKit-Package -destination platform=iOS Simulator,id=SIM-1 \
+         -derivedDataPath ROOT/target/apple-xcode-package -resultBundlePath \
+         ROOT/target/apple-simulator/tests.xcresult"
+    );
+}
+
+#[test]
+fn the_package_is_tested_in_the_simulator_from_its_directory() {
+    let run = check(&[]);
+    let package = fs::canonicalize(run.dir.path().join("apple/IrisKit")).unwrap();
+    assert_eq!(
+        run.file("tested-in").as_deref().map(str::trim_end),
+        package.to_str()
+    );
+}
+
+#[test]
+fn the_result_bundle_is_asked_for_its_summary_once_the_tests_ended() {
+    let run = check(&[]);
+    assert_eq!(
+        run.lines("calls")[15],
+        "xcrun xcresulttool get test-results summary --path \
+         ROOT/target/apple-simulator/tests.xcresult"
+    );
+}
+
+#[test]
+fn a_booted_iphone_is_tested_in_before_the_first_listed() {
+    let kind = "com.apple.CoreSimulator.SimDeviceType.iPhone-1";
+    let list = serde_json::json!({
+        "devices": {
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-2": [
+                { "deviceTypeIdentifier": kind, "state": "Shutdown", "udid": "SIM-1" },
+                { "deviceTypeIdentifier": kind, "state": "Booted", "udid": "SIM-2" },
+            ],
+        },
+    });
+    let run = check(&[("FAKE_SIMULATORS", &list.to_string())]);
+    assert!(
+        run.lines("calls")[14].contains("-destination platform=iOS Simulator,id=SIM-2 "),
+        "{}",
+        run.lines("calls")[14]
+    );
+}
+
+#[test]
+fn the_output_of_the_tests_in_the_simulator_is_kept_in_a_log() {
+    let run = check(&[("FAKE_TEST_OUTPUT", "Test run with 4 tests passed")]);
+    assert_eq!(
+        run.file("target/apple-simulator/xcodebuild.log").as_deref(),
+        Some("Test run with 4 tests passed\n")
+    );
+}
+
+#[test]
+fn the_output_of_the_tests_in_the_simulator_is_not_printed() {
+    let run = check(&[("FAKE_TEST_OUTPUT", "Test run with 4 tests passed")]);
+    assert_eq!(
+        String::from_utf8_lossy(&run.output.stdout),
+        "apple-ffi: the binding packaged\n\
+         apple-check: 3 tests of the package passed in an iOS simulator, 1 skipped\n\
+         apple-check: the Swift tree checked\n"
+    );
+}
+
+#[test]
+fn the_result_bundle_of_an_earlier_run_is_removed_before_the_tests() {
+    let dir = workspace_with_tests();
+    let stale = dir
+        .path()
+        .join("target/apple-simulator/tests.xcresult/stale");
+    fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    fs::write(&stale, "stale").unwrap();
+    let run = run_step_in(dir, "check", &[]);
+    assert_eq!((run.output.status.code(), stale.exists()), (Some(0), false));
+}
+
+#[test]
+fn tests_in_the_simulator_that_end_without_success_stop_the_check() {
+    let run = check(&[("FAKE_FAIL", "xcodebuild test")]);
+    assert_eq!(
+        (error_under_root(&run), run.steps().len()),
+        (
+            format!(
+                "{IN_SIMULATOR}xcodebuild failed (exit status: 7); the result bundle gave no \
+                 summary{LEFT}"
+            ),
+            15
+        )
+    );
+}
+
+#[test]
+fn a_test_process_that_was_started_again_stops_the_check_though_the_run_succeeded() {
+    let restarted = "Restarting after unexpected exit, crash, or test timeout; summary will \
+                     include totals from previous launches.";
+    let run = check(&[("FAKE_TEST_OUTPUT", restarted)]);
+    assert_eq!(
+        (
+            error_under_root(&run),
+            String::from_utf8_lossy(&run.output.stdout).as_ref()
+        ),
+        (
+            format!(
+                "{IN_SIMULATOR}its output holds \"Restarting after unexpected exit\": \
+                 xcodebuild lost the test process, and its report can cover a part of the \
+                 run{LEFT}"
+            ),
+            "apple-ffi: the binding packaged\n"
+        )
+    );
+}
+
+#[test]
+fn a_run_that_asks_whether_its_error_is_a_bug_stops_the_check() {
+    let asked = "*** If you believe this error represents a bug, please attach the result \
+                 bundle";
+    let run = check(&[("FAKE_TEST_OUTPUT", asked)]);
+    assert_eq!(
+        error_under_root(&run),
+        format!(
+            "{IN_SIMULATOR}its output holds \"If you believe this error represents a bug\": \
+             xcodebuild lost the test process, and its report can cover a part of the \
+             run{LEFT}"
+        )
+    );
+}
+
+#[test]
+fn a_result_bundle_that_does_not_say_passed_stops_the_check() {
+    let run = check(&[("FAKE_SUMMARY", &summary_of("Failed", 4, 2))]);
+    assert_eq!(
+        (error_under_root(&run), run.steps().len()),
+        (
+            format!("{IN_SIMULATOR}the result bundle says Failed, with 2 failed tests of 4{LEFT}"),
+            16
+        )
+    );
+}
+
+#[test]
+fn a_result_bundle_with_a_failed_test_stops_the_check_though_it_says_passed() {
+    let run = check(&[("FAKE_SUMMARY", &summary_of("Passed", 4, 1))]);
+    assert_eq!(
+        error_under_root(&run),
+        format!("{IN_SIMULATOR}the result bundle says Passed, with 1 failed tests of 4{LEFT}")
+    );
+}
+
+#[test]
+fn a_result_bundle_that_counts_no_test_stops_the_check() {
+    let run = check(&[("FAKE_SUMMARY", &summary_of("Passed", 0, 0))]);
+    assert_eq!(
+        error_under_root(&run),
+        format!("{IN_SIMULATOR}the result bundle counts no test{LEFT}")
+    );
+}
+
+#[test]
+fn a_summary_that_is_not_json_stops_the_check() {
+    let run = check(&[("FAKE_SUMMARY", "not a summary")]);
+    assert_eq!(
+        error_under_root(&run),
+        format!("{IN_SIMULATOR}the result bundle gave no summary{LEFT}")
+    );
+}
+
+#[test]
+fn a_summary_that_cannot_be_asked_for_stops_the_check() {
+    let run = check(&[("FAKE_FAIL_AT", "xcrun xcresulttool")]);
+    assert_eq!(
+        error_under_root(&run),
+        format!("{IN_SIMULATOR}the result bundle gave no summary{LEFT}")
+    );
+}
+
+#[test]
+fn a_run_that_left_no_result_bundle_is_asked_for_no_summary() {
+    let run = check(&[("FAKE_NO_BUNDLE", "1")]);
+    assert_eq!(
+        (error_under_root(&run), run.steps().len()),
+        (
+            format!("{IN_SIMULATOR}the result bundle gave no summary{LEFT}"),
+            15
+        )
+    );
+}
+
+#[test]
+fn a_warning_of_the_compiler_in_the_simulator_stops_the_check() {
+    let run = check(&[("FAKE_WARN", "xcodebuild test")]);
+    assert_eq!(
+        error_under_root(&run),
+        format!("{IN_SIMULATOR}the build printed a warning of the compiler{LEFT}")
+    );
+}
+
+#[test]
+fn a_notice_of_a_build_tool_in_the_simulator_stops_nothing() {
+    let notice = "2026-12-11 23:48:15.464 appintentsmetadataprocessor[16028:2858188] warning: \
+                  Metadata extraction skipped, no AppIntents.framework dependency found";
+    let run = check(&[("FAKE_TEST_OUTPUT", notice)]);
+    assert_eq!(run.output.status.code(), Some(0));
+}
+
+#[test]
+fn a_list_without_an_iphone_stops_the_check_before_the_tests_in_the_simulator() {
+    let run = check(&[("FAKE_SIMULATORS", "{\"devices\":{}}")]);
+    assert_eq!(
+        (run.standard_error().as_str(), run.steps().len()),
+        (
+            "Error: apple-check: simctl lists no iPhone simulator; install an iOS simulator \
+             runtime (xcodebuild -downloadPlatform iOS)\n",
+            14
+        )
+    );
+}
+
+#[test]
+fn simulators_that_cannot_be_listed_stop_the_check() {
+    let run = check(&[("FAKE_FAIL_AT", "xcrun simctl")]);
+    assert_eq!(
+        (run.standard_error().as_str(), run.steps().len()),
+        (
+            "Error: apple-check: listing the simulators failed (exit status: 7)\n",
+            14
+        )
+    );
+}
+
+#[test]
+fn a_list_of_simulators_that_is_not_json_stops_the_check() {
+    let run = check(&[("FAKE_SIMULATORS", "not a list")]);
+    let error = run.standard_error();
+    assert_eq!(
+        (error.lines().next(), run.steps().len()),
+        (
+            Some("Error: apple-check: the list of simulators is not JSON"),
+            14
+        )
+    );
+}
+
+#[test]
+fn the_identifier_of_the_simulator_is_in_nothing_the_check_prints() {
+    let run = check(&[("FAKE_FAIL", "xcodebuild test")]);
+    let printed = [
+        run.standard_error(),
+        String::from_utf8_lossy(&run.output.stdout).into_owned(),
+    ]
+    .concat();
+    assert!(!printed.contains("SIM-1"), "{printed}");
 }
 
 #[test]
@@ -1665,6 +2246,18 @@ fn a_mac_build_that_fails_hands_over_nothing() {
 }
 
 #[test]
+fn a_mac_app_that_cannot_be_opened_keeps_no_handoff() {
+    let run = open(&[&DAEMON[..], &[("FAKE_FAIL_AT", "open ")]].concat());
+    assert_eq!(
+        (run.standard_error().as_str(), run.file(MAC_HANDOFF)),
+        (
+            "Error: apple-mac: opening the app failed (exit status: 7)\n",
+            None
+        )
+    );
+}
+
+#[test]
 fn an_app_that_cannot_be_opened_is_the_error_of_the_mac_step() {
     let run = open(&[("FAKE_FAIL_AT", "open ")]);
     assert_eq!(
@@ -1684,7 +2277,7 @@ fn a_build_of_the_app_that_prints_a_warning_stops_the_check() {
         (
             "Error: apple-check: building the app for generic/platform=macOS printed a \
              warning\n",
-            15
+            18
         )
     );
 }
@@ -1766,4 +2359,24 @@ fn a_live_check_that_prints_a_warning_has_not_passed() {
         run.standard_error(),
         "Error: apple-live: the check of the daemon printed a warning\n"
     );
+}
+
+#[test]
+fn a_build_whose_output_cannot_be_passed_on_is_run_to_its_end() {
+    let run = run_step_with_a_closed_standard_error(
+        workspace_with_tests(),
+        "check",
+        &[("FAKE_NOTICE_ON_STDERR", "swift test")],
+    );
+    assert_eq!((run.output.status.code(), run.steps().len()), (Some(0), 20));
+}
+
+#[test]
+fn a_warning_that_cannot_be_passed_on_stops_the_check() {
+    let run = run_step_with_a_closed_standard_error(
+        workspace_with_tests(),
+        "check",
+        &[("FAKE_WARN_ON_STDERR", "swift test")],
+    );
+    assert_eq!((run.output.status.code(), run.steps().len()), (Some(1), 13));
 }

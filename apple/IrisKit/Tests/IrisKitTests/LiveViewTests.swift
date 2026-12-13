@@ -175,6 +175,95 @@ private func ended(_ end: SessionEnd, _ detail: String? = nil) -> [[LiveReceived
     fixture.view.stop()
 }
 
+/// A taker that takes every fragment and keeps the order of its resets and its messages.
+private final class Ordered: LiveTaking {
+    private struct State {
+        var entries: [String] = []
+        var resets = 0
+        var holds = false
+    }
+
+    private let state = Mutex(State())
+    private let held: Int
+    private let gate = AsyncStream<Void>.makeStream()
+
+    /// Each reset and each message, in the order they landed.
+    var entries: [String] { state.withLock { $0.entries } }
+    /// Whether a reset waits to be released.
+    var holds: Bool { state.withLock { $0.holds } }
+
+    /// Makes a taker whose reset numbered `held`, counted from one, lands once it is
+    /// released.
+    init(holding held: Int) {
+        self.held = held
+    }
+
+    /// Lets the reset that waits land.
+    func release() {
+        gate.continuation.yield()
+    }
+
+    func reset() async {
+        let waits = state.withLock { state in
+            state.resets += 1
+            if state.resets == held {
+                state.holds = true
+            }
+            return state.resets == held
+        }
+        if waits {
+            for await _ in gate.stream {
+                break
+            }
+        }
+        state.withLock { state in
+            state.holds = false
+            state.entries.append("reset")
+        }
+    }
+
+    func take(_ message: Data) async throws(LiveRefusal) -> Bool {
+        state.withLock { $0.entries.append("take") }
+        return message.first == 0x02
+    }
+}
+
+/// A stopped view resets its taker in a task, and the run that follows resets it again as
+/// its session opens. The run waits for the reset of the stop, so that reset cannot land on
+/// what the session of the run gave.
+@MainActor @Test func aViewStartedAgainWaitsForTheResetOfItsStop() async throws {
+    let record = Record()
+    // The first reset is that of the first session, and the second that of the stop.
+    let taker = Ordered(holding: 2)
+    let feed = try LiveFeed(
+        origin: ApiOrigin.parse(text: "https://nvr.example:8443"), camera: "cam1", kind: .sub,
+        bearer: #require(Bearer("sentinel-token")),
+        sockets: ScriptedSockets(
+            [[.message(fragment)], [.message(fragment)]], record: record, held: true),
+        pause: { _ in try? await Task.sleep(for: .seconds(3600)) })
+    let view = LiveView(feed: feed, taker: taker)
+    view.start()
+    for _ in 0..<200 where view.phase != .live {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    view.stop()
+    view.start()
+    for _ in 0..<200 where !taker.holds {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    // A run that did not wait would open its session and take its fragment in this time.
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(record.opened.count == 1)
+    #expect(taker.entries == ["reset", "take"])
+    taker.release()
+    for _ in 0..<200 where taker.entries.count < 5 {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(taker.entries == ["reset", "take", "reset", "reset", "take"])
+    #expect(record.opened.count == 2)
+    view.stop()
+}
+
 /// Each phase with the caption a view puts over its picture.
 private let captions: [(LiveView.Phase, String?)] = [
     (.idle, nil),

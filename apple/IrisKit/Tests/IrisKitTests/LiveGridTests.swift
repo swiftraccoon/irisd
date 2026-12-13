@@ -525,11 +525,11 @@ private final class Players {
     #expect(grid.focused?.view.phase == .idle)
 }
 
-/// A grid whose camera `b` plays its recordings, with the players it made.
-@MainActor private func playing() async throws -> (LiveGrid, Players) {
+/// A grid of `cameras` whose camera `b` plays its recordings, with the players it made.
+@MainActor private func playing(cameras: [String] = ["b"]) async throws -> (LiveGrid, Players) {
     let players = Players()
     let recorded = try await sampleRecording()
-    let grid = LiveGrid(cameras: ["b"].map(camera), cap: 16, make: tile) { camera in
+    let grid = LiveGrid(cameras: cameras.map(camera), cap: 16, make: tile) { camera in
         guard let export = try? sampleExport(of: camera),
             let thumbnails = try? sampleThumbnails(of: camera)
         else {
@@ -546,6 +546,11 @@ private final class Players {
     await grid.playback?.open()
     #expect(grid.playback?.phase == .ready)
     return (grid, players)
+}
+
+/// What the player of the camera `id` was told after its window opened and played.
+@MainActor private func told(_ players: Players, _ id: String = "b") -> [String] {
+    Array((players.made[id]?.calls ?? []).drop { $0 != "play" }.dropFirst())
 }
 
 @MainActor @Test func theBackgroundPausesTheRecordings() async throws {
@@ -579,9 +584,289 @@ private final class Players {
     #expect(players.made["b"]?.calls.last == "play")
 }
 
+// A recording that the scene paused plays again once the scene is active. The scene plays
+// nothing that a person played or paused since, and nothing that it did not pause.
+// Recordings that are opened while the scene is away are held, and play once it is active.
+
+@MainActor @Test func theActiveScenePlaysARecordingThatTheBackgroundPaused() async throws {
+    let (grid, players) = try await playing()
+    grid.moved(to: .background)
+    grid.moved(to: .active)
+    #expect(told(players) == ["pause", "play"])
+}
+
+@MainActor @Test func aRecordingThatWasPausedBeforeTheBackgroundStaysPaused() async throws {
+    let (grid, players) = try await playing()
+    grid.playback?.togglePlay()
+    grid.moved(to: .background)
+    grid.moved(to: .active)
+    #expect(told(players) == ["pause"])
+}
+
+@MainActor @Test func aRecordingThatAPersonPausedInTheBackgroundStaysPaused() async throws {
+    let (grid, players) = try await playing()
+    grid.moved(to: .background)
+    grid.playback?.togglePlay()
+    grid.playback?.togglePlay()
+    grid.moved(to: .active)
+    #expect(told(players) == ["pause", "play", "pause"])
+}
+
+@MainActor @Test func aRecordingThatAPersonPlayedInTheBackgroundIsNotPlayedAgain() async throws {
+    let (grid, players) = try await playing()
+    grid.moved(to: .background)
+    grid.playback?.togglePlay()
+    grid.moved(to: .active)
+    #expect(told(players) == ["pause", "play"])
+}
+
+@MainActor @Test func recordingsOpenedInTheBackgroundWaitForTheActiveSceneToPlay() async throws {
+    let (grid, players) = try await playing(cameras: ["a", "b"])
+    grid.moved(to: .background)
+    grid.openRecordings(of: "a")
+    await grid.playback?.open()
+    #expect(players.made["a"]?.calls == ["close", "open"] && grid.playback?.phase == .ready)
+    grid.moved(to: .active)
+    #expect(players.made["a"]?.calls == ["close", "open", "play"])
+    #expect(players.made["b"]?.calls.last == "close")
+}
+
+@MainActor @Test func recordingsOpenedInTheBackgroundOverAPictureThatFloatsAreHeld() async throws {
+    let (grid, players) = try await playing(cameras: ["a", "b"])
+    grid.playback?.pictureInPicture.toggle()
+    grid.moved(to: .background)
+    grid.openRecordings(of: "a")
+    await grid.playback?.open()
+    // The picture that floated was that of the recordings that closed, and it came back.
+    #expect(players.made["b"]?.floats.calls == ["start", "stop"])
+    #expect(players.made["a"]?.calls == ["close", "open"])
+}
+
+@MainActor @Test func playbackThatFloatsThroughTheBackgroundIsNotPlayedAgain() async throws {
+    let (grid, players) = try await playing()
+    grid.playback?.pictureInPicture.toggle()
+    grid.moved(to: .background)
+    grid.moved(to: .active)
+    #expect(told(players).isEmpty)
+}
+
+@MainActor @Test func playbackWhosePictureCameBackInTheBackgroundPlaysAgain() async throws {
+    let (grid, players) = try await playing()
+    grid.playback?.pictureInPicture.toggle()
+    grid.moved(to: .background)
+    grid.playback?.pictureInPicture.toggle()
+    grid.moved(to: .active)
+    #expect(told(players) == ["pause", "play"])
+}
+
+@MainActor @Test func anInactiveSceneAfterTheBackgroundLeavesTheRecordingsPaused() async throws {
+    let (grid, players) = try await playing()
+    grid.moved(to: .background)
+    grid.moved(to: .inactive)
+    #expect(told(players) == ["pause"])
+}
+
+@MainActor @Test func aRecordingPlaysAgainOnceTheSceneIsActiveByWayOfInactive() async throws {
+    let (grid, players) = try await playing()
+    grid.moved(to: .background)
+    grid.moved(to: .inactive)
+    grid.moved(to: .active)
+    #expect(told(players) == ["pause", "play"])
+}
+
 @MainActor @Test func playbackThatWasLeftIsNotPausedByItsPicture() async throws {
     let (grid, _) = try await playing()
     let playback = try #require(grid.playback)
     grid.leaveRecordings()
     #expect(playback.pictureInPicture.onChange == nil)
+}
+
+@MainActor @Test func aWindowAskedForInTheBackgroundAfterAPersonPausedIsHeld() async throws {
+    let (grid, players) = try await playing()
+    grid.playback?.togglePlay()
+    grid.moved(to: .background)
+    await grid.playback?.earlier()
+    #expect(told(players) == ["pause", "close", "open"])
+    grid.moved(to: .active)
+    #expect(told(players) == ["pause", "close", "open", "play"])
+}
+
+@MainActor @Test func aHeldWindowPlayedFromItsFloatingPictureIsNotPlayedTwice() async throws {
+    let (grid, players) = try await playing(cameras: ["a", "b"])
+    grid.moved(to: .background)
+    grid.openRecordings(of: "a")
+    await grid.playback?.open()
+    players.made["a"]?.floats.become(active: true)
+    // The controls of the floating picture drive the player of the platform themselves.
+    players.made["a"]?.isPlaying = true
+    grid.moved(to: .active)
+    #expect(players.made["a"]?.calls == ["close", "open"])
+}
+
+// A sheet over the tiles of the grid, as an iPhone lays one. No tile under it leaves the
+// screen, so the grid is told of the sheet.
+
+@MainActor @Test func aSheetOverTheGridStopsItsTiles() {
+    let grid = shown()
+    grid.sheet(covers: true)
+    #expect(started(grid).isEmpty)
+}
+
+@MainActor @Test func aSheetThatIsClosedRunsTheTilesOnScreenAgain() {
+    let grid = shown()
+    grid.sheet(covers: true)
+    grid.sheet(covers: false)
+    #expect(started(grid) == ["a", "b", "c"])
+}
+
+@MainActor @Test func aTileThatComesOnScreenUnderASheetWaitsForTheGrid() {
+    let grid = grid()
+    grid.sheet(covers: true)
+    grid.appeared("a")
+    #expect(started(grid).isEmpty)
+}
+
+@MainActor @Test func aSceneThatIsActiveAgainUnderASheetRunsNoTile() {
+    let grid = shown()
+    grid.sheet(covers: true)
+    grid.moved(to: .background)
+    grid.moved(to: .active)
+    #expect(started(grid).isEmpty)
+}
+
+@MainActor @Test func aSheetThatIsClosedInTheBackgroundRunsNoTile() {
+    let grid = shown()
+    grid.sheet(covers: true)
+    grid.moved(to: .background)
+    grid.sheet(covers: false)
+    #expect(started(grid).isEmpty)
+}
+
+// A grid made in place of another, as a camera list that differs makes one. It takes over
+// the tiles of the cameras that both list, as they are, and the grid before it is closed.
+
+@MainActor @Test func aGridMadeInPlaceOfAnotherTakesTheTilesOfTheCamerasOfBoth() {
+    let fixture = GridFixture()
+    let before = fixture.grid.tiles
+    let fresh = fixture.grid(of: ["b", "e", "a"])
+    #expect(fresh.tiles.map(\.id) == ["b", "e", "a"])
+    #expect(fresh.tiles.first === before[1] && fresh.tiles.last === before[0])
+    #expect(!before.contains { $0 === fresh.tiles[1] })
+}
+
+@MainActor @Test func aTileThatAGridTakesOverKeepsItsSession() async {
+    let fixture = GridFixture()
+    fixture.showTiles()
+    await fixture.sessions(4)
+    let fresh = fixture.grid(of: ["a", "b", "c", "d", "e"])
+    // Long enough for a session to close and another to open, were a tile started again.
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(started(fresh) == ["a", "b", "c", "d"])
+    #expect(fixture.record.opened.count == 4 && fixture.record.closes == 0)
+}
+
+@MainActor @Test func aGridMadeInPlaceOfAnotherStopsTheTilesOfTheCamerasItLacks() async {
+    let fixture = GridFixture()
+    fixture.showTiles()
+    await fixture.sessions(4)
+    let gone = fixture.grid.tiles.filter { ["b", "d"].contains($0.id) }
+    let fresh = fixture.grid(of: ["a", "c"])
+    await fixture.closes(2)
+    // Long enough for another session to close, were a tile that stays stopped.
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(gone.map(\.view.phase) == [.idle, .idle] && started(fresh) == ["a", "c"])
+    #expect(fixture.record.opened.count == 4 && fixture.record.closes == 2)
+}
+
+@MainActor @Test func aTileMadeForAGridInPlaceOfAnotherWaitsToComeOnScreen() {
+    let fixture = GridFixture()
+    fixture.showTiles()
+    let fresh = fixture.grid(of: ["a", "e"])
+    #expect(started(fresh) == ["a"])
+    fresh.appeared("e")
+    #expect(started(fresh) == ["a", "e"])
+}
+
+@MainActor @Test func aTileOfACameraThatComesBackWaitsToComeOnScreen() {
+    let fixture = GridFixture()
+    fixture.showTiles()
+    let without = fixture.grid(of: ["a"])
+    let with = fixture.grid(of: ["a", "b"], inPlaceOf: without)
+    #expect(started(with) == ["a"])
+}
+
+@MainActor @Test func aGridThatAnotherTookThePlaceOfIsClosed() {
+    let fixture = GridFixture()
+    fixture.showTiles()
+    _ = fixture.grid(of: ["a"])
+    fixture.grid.focus("b")
+    #expect(fixture.grid.tiles.map(\.id) == ["b", "c", "d"])
+    #expect(fixture.grid.focused == nil && fixture.started.isEmpty)
+}
+
+@MainActor @Test func aGridThatAnotherTookThePlaceOfStopsNoTileThatItHandedOver() {
+    let fixture = GridFixture()
+    fixture.showTiles()
+    let fresh = fixture.grid(of: ["a", "b"])
+    fixture.grid.disappeared("a")
+    fixture.grid.moved(to: .background)
+    #expect(started(fresh) == ["a", "b"])
+}
+
+@MainActor @Test func aGridMadeInPlaceOfAnotherFocusesNoCamera() {
+    let fixture = GridFixture()
+    fixture.showTiles()
+    fixture.grid.focus("a")
+    let focused = fixture.grid.focused
+    let fresh = fixture.grid(of: ["a", "b"])
+    #expect(fresh.focused == nil && fixture.grid.focused == nil)
+    #expect(focused?.view.phase == .idle && started(fresh) == ["a", "b"])
+}
+
+@MainActor @Test func aGridMadeInPlaceOfAnotherClosesTheRecordingsOfThatOne() {
+    let players = Players()
+    let fixture = GridFixture(recordings: players.playback)
+    fixture.grid.openRecordings(of: "b")
+    let fresh = fixture.grid(of: ["a", "b"])
+    #expect(fresh.playback == nil && fixture.grid.playback == nil)
+    #expect(players.made["b"]?.calls.last == "close")
+}
+
+@MainActor @Test func aGridMadeInPlaceOfOneUnderASheetIsUnderIt() {
+    let fixture = GridFixture()
+    fixture.showTiles()
+    fixture.grid.sheet(covers: true)
+    let fresh = fixture.grid(of: ["a", "b"])
+    #expect(started(fresh).isEmpty)
+    fresh.sheet(covers: false)
+    #expect(started(fresh) == ["a", "b"])
+}
+
+@MainActor @Test func aGridMadeInPlaceOfOneInTheBackgroundRunsNoTile() {
+    let fixture = GridFixture()
+    fixture.showTiles()
+    fixture.grid.moved(to: .background)
+    let fresh = fixture.grid(of: ["a", "b"])
+    #expect(started(fresh).isEmpty)
+    fresh.moved(to: .active)
+    #expect(started(fresh) == ["a", "b"])
+}
+
+@MainActor @Test func aCameraWhoseNameChangedHasItsTileMadeAgain() {
+    let fixture = GridFixture()
+    fixture.showTiles()
+    let before = fixture.grid.tiles[1]
+    let fresh = fixture.grid(of: ["a", "b"], names: ["b": "Back"])
+    #expect(fresh.tiles.map(\.camera.name) == ["a", "Back"] && fresh.tiles[1] !== before)
+    #expect(before.view.phase == .idle && started(fresh) == ["a", "b"])
+}
+
+@MainActor @Test func aClosedGridHandsNoTileToTheGridMadeInItsPlace() {
+    let fixture = GridFixture()
+    fixture.showTiles()
+    let before = fixture.grid.tiles
+    fixture.grid.close()
+    let fresh = fixture.grid(of: ["a", "b"])
+    #expect(fresh.tiles.allSatisfy { tile in !before.contains { $0 === tile } })
+    #expect(started(fresh).isEmpty)
 }

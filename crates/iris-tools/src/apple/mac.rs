@@ -6,7 +6,9 @@
 //! Application Support, under the home directory, that has the bundle
 //! identifier of the app as its name: `Handoff.swift` looks there. The
 //! bundle identifier is the one of the signing file, and no message of the
-//! step holds it.
+//! step holds it. An app that opens reads the handoff and removes it. When
+//! the app cannot be opened, the step removes the handoff it wrote, so the
+//! bearer stays in no file that no app reads.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,7 +16,8 @@ use std::{env, fs};
 
 use anyhow::Context as _;
 
-use super::{SIGNING, ffi, handoff, signing};
+use super::signing::{self, SIGNING};
+use super::{child, device, ffi, files, handoff};
 
 /// The step's name in its messages.
 const STEP: &str = "apple-mac";
@@ -29,12 +32,7 @@ const DESTINATION: &str = "generic/platform=macOS";
 /// digits, and hyphens, with a dot between two parts. So it holds no path
 /// separator, and no part is empty.
 fn names_a_directory(identifier: &str) -> bool {
-    identifier.split('.').all(|part| {
-        !part.is_empty()
-            && part
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    })
+    identifier.split('.').all(device::is_identifier)
 }
 
 /// The directory the app with the bundle identifier `app` takes handoffs
@@ -58,29 +56,37 @@ pub fn run(root: &Path) -> anyhow::Result<()> {
         "{STEP}: HOME is not set, so the handoff has no place"
     );
     ffi::run(root)?;
-    super::finish(
+    child::finish(
         STEP,
-        &mut super::xcodegen(root),
+        &mut child::xcodegen(root),
         "generating the Xcode project",
     )?;
-    super::finish_without_warnings(
+    child::finish_without_warnings(
         STEP,
-        &mut super::xcodebuild(root, DESTINATION),
+        &mut child::xcodebuild(root, DESTINATION),
         &format!("building the app for {DESTINATION}"),
     )?;
-    match (&handed, &home) {
-        (Some(handed), Some(home)) => {
-            let dir = handoffs(Path::new(home), app);
-            fs::create_dir_all(&dir)
-                .with_context(|| format!("{STEP}: creating the directory of the handoff"))?;
-            handed.write(STEP, &dir.join("handoff.json"))?;
-            println!("{STEP}: the daemon handed to the app");
-        }
-        _ => println!("{STEP}: {}", handoff::NONE),
-    }
+    let written = if let (Some(handed), Some(home)) = (&handed, &home) {
+        let dir = handoffs(Path::new(home), app);
+        fs::create_dir_all(&dir)
+            .with_context(|| format!("{STEP}: creating the directory of the handoff"))?;
+        let file = dir.join("handoff.json");
+        handed.write(STEP, &file)?;
+        println!("{STEP}: the daemon handed to the app");
+        Some(file)
+    } else {
+        println!("{STEP}: {}", handoff::NONE);
+        None
+    };
     let mut open = Command::new("open");
     open.current_dir(root).arg(root.join(APP));
-    super::finish(STEP, &mut open, "opening the app")?;
+    let opened = child::finish(STEP, &mut open, "opening the app");
+    if let (Err(_), Some(file)) = (&opened, &written) {
+        // No app reads the handoff, so the bearer does not stay in its file.
+        files::unless_absent(fs::remove_file(file))
+            .with_context(|| format!("{STEP}: removing the handoff"))?;
+    }
+    opened?;
     println!("{STEP}: the app opened");
     Ok(())
 }

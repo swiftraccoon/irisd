@@ -170,7 +170,9 @@ pub fn only(source: &str, classes: &[Class], class: Class) -> String {
     String::from_utf8_lossy(&kept).into_owned()
 }
 
-/// The line, from 1, of the byte at `offset`.
+/// The line, from 1, of the byte at `offset`. It counts the line breaks
+/// before the byte, so it serves a finding, which is rare. A rule that asks
+/// for the line of every item it reads searches with [`line_at`].
 fn line_of(text: &str, offset: usize) -> usize {
     text[..offset].matches('\n').count() + 1
 }
@@ -283,8 +285,9 @@ fn has_bare_tuple(ty: &str) -> bool {
 
 /// The findings in the signatures of the functions of `code`: getters named
 /// `get_`, and in public functions `bool` parameters and tuples of bare
-/// numbers.
-fn signatures(code: &str) -> Vec<(usize, Rule, String)> {
+/// numbers. `starts` holds the starts of the lines of `code`, which gives
+/// each function its line by a search.
+fn signatures(code: &str, starts: &[usize]) -> Vec<(usize, Rule, String)> {
     let mut found = Vec::new();
     for at in text::word_offsets(code, "fn") {
         let line_start = code[..at].rfind('\n').map_or(0, |n| n + 1);
@@ -310,7 +313,7 @@ fn signatures(code: &str) -> Vec<(usize, Rule, String)> {
         if name.is_empty() || after.as_bytes().get(open) != Some(&b'(') {
             continue;
         }
-        let line = line_of(code, at);
+        let line = line_at(starts, at);
         let items = text::top_level_items(parameters);
         let only_self = items.len() == 1 && text::has_word(items[0], "self");
         if name.starts_with("get_") && only_self {
@@ -823,7 +826,7 @@ pub fn check(file: &str, source: &str, names: Option<&Names>) -> Vec<Finding> {
     add(Rule::DerivePath, derive_paths(&code, &attributes, &starts));
     add(Rule::UsePerPath, use_per_path(&code, &docs, &uses, &starts));
     add(Rule::TestNameAnd, test_names(&code, &attributes, &starts));
-    let found = signatures(&code)
+    let found = signatures(&code, &starts)
         .into_iter()
         .chain(wording(&doc_blocks))
         .chain(widths(source, &classes));

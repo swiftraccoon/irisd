@@ -21,9 +21,17 @@ UniFFI generates is compiled. Keep it a thin adapter over `iris-client`.
 - A type that Swift can build with a refused value crosses only into a function that returns
   `Result<_, ClientError>`, and its lift fails with a `ClientError`. UniFFI returns that as the
   error of the call. Anywhere else the generated Swift calls with `try!`, and a failed lift
-  ends the app. The camera id has no such lift, because no export takes one. The first export
-  that takes a camera id from Swift gives it one. The event id has such a lift
-  (`src/events.rs`).
+  ends the app. The event id has such a lift (`src/events.rs`). The camera id has none,
+  because no export takes a `CameraId`. An export that names a camera takes the id as text,
+  returns `Result<_, ClientError>`, and refuses a text that is no camera id as
+  `ClientError::Answer`: `live_url`, `segments`, `event_pages`, `vod_playlist`, `keyframe`,
+  `export`, `export_name`, and `remove_camera`. `check_add_camera` takes the typed id the same
+  way.
+- A lock is taken with `.lock().expect("<lock>")`, and no code reads a poisoned mutex
+  (`STANDARDS.md` §6). The object documents the panic under `# Panics`, and each method that
+  takes the lock points to it. A test of each method shows the panic.
+- A read of a file is bounded by a named constant (`src/export.rs`): the most fragments of a
+  scan, and the most bytes of an init segment, refused before it is read.
 - `uniffi` stays pinned to one release (`=0.32.2` in the root `Cargo.toml`). A change of the
   release changes the generator with the library, since the binary `uniffi-bindgen-swift` is
   built from this crate.
@@ -40,7 +48,8 @@ UniFFI generates is compiled. Keep it a thin adapter over `iris-client`.
 - `src/camera.rs` — the declarations that export `Camera` and its id.
 - `src/stream.rs` — the declaration that exports `StreamKind`.
 - `src/live.rs` — `LiveDecoder` over the live decoder of `iris-client`, with what it gives
-  and what it refuses, and the limit of a message.
+  and what it refuses. It gives the limit of a message (`live_message_bytes`), the limit of
+  silence (`live_silence`), and the ticks in a second of media time (`media_timescale`).
 - `src/reconnect.rs` — `Reconnect` over the reconnect policy of `iris-client`.
 - `src/sound.rs` — `SoundClock` over the sound clock of `iris-client`, and the declarations
   that export what it takes and gives.
@@ -50,7 +59,8 @@ UniFFI generates is compiled. Keep it a thin adapter over `iris-client`.
   declaration that exports `Segment`.
 - `src/events.rs` — the pages of a window's events, with the request of each page and the
   answer it takes, the declarations that export an event, its kind, and its id, and the
-  label of a kind.
+  label of a kind. It also holds the request that keeps an event or releases it, and the
+  check of its answer.
 - `src/playback.rs` — the request and the check of a VOD playlist, `VodPlaylist` over the
   checked playlist, and `PlaybackSelection` over the bodies a player is handed.
 - `src/timeline.rs` — `Timeline` over the timeline model of `iris-client`, and the
@@ -58,13 +68,15 @@ UniFFI generates is compiled. Keep it a thin adapter over `iris-client`.
 - `src/provisioning.rs` — the request and the check of a discovery probe, of a stream
   lookup, of adding a camera, and of removing one. It holds the records `LookupFields` and
   `CameraFields`, the object `StreamProfiles`, and the declarations that export a
-  discovered device and a `DeviceScheme`. No record here has a field for a password or for
-  a stream URL: each is an argument, so that no generated description prints one.
+  discovered device and a `DeviceScheme`. It gives the label of a discovered device and the
+  port that follows a scheme. No record here has a field for a password or for a stream
+  URL: each is an argument, so that no generated description prints one.
 - `src/thumbnails.rs` — the slots of a strip of thumbnails, with the declaration of a slot,
   and the request and the check of a keyframe.
 - `src/export.rs` — the range between two export marks, the request and the check of an
-  export with the name of its file, and `check_export_file`, which reads a downloaded file
-  and asks `iris-client` whether it is whole. No other code of the crate reads a file.
+  export with the name of its file, and `check_export_file`. That function reads a
+  downloaded file within its two bounds and asks `iris-client` whether it is whole. No other
+  code of the crate reads a file.
 - `src/bin/uniffi-bindgen-swift.rs` — the Swift generator, behind the feature `bindgen`.
 - `uniffi.toml` — the generator's settings: the fields of a generated record are immutable.
 

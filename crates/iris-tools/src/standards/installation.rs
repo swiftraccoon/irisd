@@ -92,18 +92,34 @@ fn is_placeholder(address: &str) -> bool {
 }
 
 /// Whether `line` holds six colon-separated octets that are neither all zero
-/// nor the broadcast address: a network interface's address.
+/// nor the broadcast address: a network interface's address. The octets are
+/// a whole run of hexadecimal digits and colons: a digit or a colon that
+/// touches them makes another text of them. The scan runs for every line of
+/// the tree, so it builds nothing: most lines hold no colon and end at the
+/// first test.
 fn has_hardware_address(line: &str) -> bool {
-    let groups: Vec<&str> = line
-        .split(|ch: char| !(ch.is_ascii_hexdigit() || ch == ':'))
-        .collect();
-    groups.into_iter().any(|group| {
-        let octets: Vec<&str> = group.split(':').collect();
-        octets.len() == 6
-            && octets.iter().all(|octet| octet.len() == 2)
-            && !octets.iter().all(|octet| *octet == "00")
-            && !octets.iter().all(|octet| octet.eq_ignore_ascii_case("ff"))
-    })
+    line.contains(':')
+        && line
+            .as_bytes()
+            .split(|byte| !(byte.is_ascii_hexdigit() || *byte == b':'))
+            .any(is_hardware_address)
+}
+
+/// Whether `run`, a run of hexadecimal digits and colons, is six octets of
+/// two digits with a colon between two, neither all zero nor all `ff` in
+/// either case.
+fn is_hardware_address(run: &[u8]) -> bool {
+    // Six octets and five colons: `hh:hh:hh:hh:hh:hh`.
+    const LENGTH: usize = 17;
+    run.len() == LENGTH
+        && run
+            .iter()
+            .enumerate()
+            .all(|(at, byte)| (*byte == b':') == (at % 3 == 2))
+        && !run.chunks(3).all(|octet| octet.starts_with(b"00"))
+        && !run
+            .chunks(3)
+            .all(|octet| octet[..2].eq_ignore_ascii_case(b"ff"))
 }
 
 /// The local paths of `line`: a home directory or a mount point by name.
@@ -211,9 +227,13 @@ mod tests {
     }
 
     #[test]
-    fn private_addresses_are_refused_and_example_ranges_pass() {
+    fn private_addresses_are_refused() {
         assert_eq!(scan("camera at 192.168.1.20.").len(), 1);
         assert_eq!(scan("10.0.0.7 and 172.16.4.1 and 169.254.1.1").len(), 3);
+    }
+
+    #[test]
+    fn addresses_of_no_installation_pass() {
         assert_eq!(
             scan("rtsp://192.0.2.10:554/ and 127.0.0.1:8080"),
             Vec::<String>::new()
@@ -272,6 +292,48 @@ mod tests {
             scan("00:00:00:00:00:00 and 12:34:56 and 01:02:03:04:05:06:07"),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn a_hardware_address_is_found_wherever_it_stands_on_a_line() {
+        assert!(has_hardware_address("3c:ef:8c:01:02:03"));
+        assert!(has_hardware_address("3c:ef:8c:01:02:03 is the camera"));
+        assert!(has_hardware_address("the camera is 3c:ef:8c:01:02:03"));
+        assert!(has_hardware_address("caf\u{e9}3c:ef:8c:01:02:03\u{e9}"));
+        assert!(has_hardware_address("01:02:03 then 3C:EF:8C:01:02:03."));
+    }
+
+    #[test]
+    fn a_hardware_address_has_six_octets_of_two_digits_each() {
+        assert!(!has_hardware_address("3c:ef:8c:01:02"));
+        assert!(!has_hardware_address("3c:ef:8c:01:02:03:04"));
+        assert!(!has_hardware_address("3c:ef:8c:01:02:3"));
+        assert!(!has_hardware_address("3c:ef:8c:01:02:003"));
+        assert!(!has_hardware_address("3c:ef:8c::01:02:03"));
+        assert!(!has_hardware_address("3c:ef:8c:01:0:203"));
+        assert!(!has_hardware_address("3cef:8c:01:02:03:"));
+        assert!(!has_hardware_address("3c:ef:8c:01:02:0g"));
+        assert!(!has_hardware_address("3c-ef-8c-01-02-03"));
+        assert!(!has_hardware_address(""));
+    }
+
+    #[test]
+    fn a_digit_or_a_colon_that_touches_six_octets_makes_them_no_hardware_address() {
+        assert!(!has_hardware_address("a3c:ef:8c:01:02:03"));
+        assert!(!has_hardware_address("3c:ef:8c:01:02:03a"));
+        assert!(!has_hardware_address(":3c:ef:8c:01:02:03"));
+        assert!(!has_hardware_address("3c:ef:8c:01:02:03:"));
+        assert!(has_hardware_address("x3c:ef:8c:01:02:03x"));
+    }
+
+    #[test]
+    fn six_octets_of_all_zero_or_of_all_ff_are_no_hardware_address() {
+        assert!(!has_hardware_address("00:00:00:00:00:00"));
+        assert!(!has_hardware_address("ff:ff:ff:ff:ff:ff"));
+        assert!(!has_hardware_address("FF:fF:Ff:ff:FF:ff"));
+        assert!(has_hardware_address("00:00:00:00:00:01"));
+        assert!(has_hardware_address("ff:ff:ff:ff:ff:fe"));
+        assert!(has_hardware_address("00:ff:00:ff:00:ff"));
     }
 
     #[test]

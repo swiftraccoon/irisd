@@ -1,5 +1,6 @@
 import Foundation
 import IrisFFI
+import Observation
 import QuartzCore
 import Synchronization
 import Testing
@@ -270,6 +271,27 @@ private struct Fixture {
     #expect(fixture.player.calls.suffix(2) == ["open", "play"])
 }
 
+@MainActor @Test func aWindowThatOpensSaysAtOnceThatItPlays() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    #expect(fixture.playback.isPlaying)
+}
+
+@MainActor @Test func aWindowThatOpensShowsAtOnceWhereItsPlayerIs() async throws {
+    let fixture = try Fixture()
+    fixture.player.positionUs = 2_500_000
+    try await fixture.opened()
+    #expect(fixture.playback.playheadUs == 30_500_000)
+}
+
+@MainActor @Test func anEarlierWindowThatOpensSaysAtOnceThatItPlays() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.togglePlay()
+    await fixture.settle(1, with: .success(try await sampleRecording())) { await $0.earlier() }
+    #expect(fixture.playback.isPlaying)
+}
+
 @MainActor @Test func theLoaderHoldsTheSelectionBeforeThePlayerOpensIt() async throws {
     let fixture = try Fixture()
     try await fixture.opened()
@@ -326,7 +348,7 @@ private struct Fixture {
     #expect(fixture.loads.asked.last.map { [$0.fromUs, $0.toUs] } == [-hour, 0])
 }
 
-@MainActor @Test func aLaterWindowNeverEndsPastThePresent() async throws {
+@MainActor @Test func aLaterWindowIsFetchedUpToThePresent() async throws {
     let fixture = try Fixture()
     try await fixture.opened()
     await fixture.settle(1, with: .failure(.offline)) { await $0.later() }
@@ -517,6 +539,88 @@ private struct Fixture {
     #expect(fixture.player.seeks.isEmpty)
 }
 
+/// The sample recording as the recording of the window from `fromUs` to `toUs`, so that a
+/// step, a twelfth of that window, is of the size of what the sample recorded. With `events`,
+/// the recording and its timeline hold those in place of the events of the sample.
+private func sampleRecording(
+    fromUs: Int64, toUs: Int64, events: [EventRecord]? = nil
+) async throws -> Recording {
+    let sample = try await sampleRecording()
+    let window = try TimeWindow(fromUs: fromUs, toUs: toUs)
+    guard let events else {
+        return Recording(
+            window: window, segments: sample.segments, events: sample.events,
+            selection: sample.selection, timeline: sample.timeline)
+    }
+    let timeline = try Timeline(
+        window: sample.window, segments: sample.segments, selection: sample.selection,
+        events: events)
+    return Recording(
+        window: window, segments: sample.segments, events: events,
+        selection: sample.selection, timeline: timeline)
+}
+
+/// A ready window from `fromUs` to `toUs` whose player is `positionUs` into its playlist.
+/// With `events`, the window holds those in place of the events of the sample.
+@MainActor private func stepping(
+    fromUs: Int64, toUs: Int64, at positionUs: UInt64, events: [EventRecord]? = nil
+) async throws -> Fixture {
+    let fixture = try Fixture()
+    let recording = try await sampleRecording(fromUs: fromUs, toUs: toUs, events: events)
+    await fixture.settle(with: .success(recording))
+    fixture.player.positionUs = positionUs
+    return fixture
+}
+
+@MainActor @Test func aStepLaterSeeksATwelfthOfTheWindowLater() async throws {
+    // A twelfth of four minutes is 20 s: from 10.5 s to 30.5 s, half a second into the
+    // second fragment.
+    let fixture = try await stepping(fromUs: 0, toUs: 240_000_000, at: 500_000)
+    await fixture.playback.step(.later)
+    #expect(fixture.player.seeks == [[2_500_000, 500_000]])
+}
+
+@MainActor @Test func aStepEarlierSeeksATwelfthOfTheWindowEarlier() async throws {
+    // A twelfth of four minutes before 30.5 s is 10.5 s, within reach of the motion at 11 s.
+    let fixture = try await stepping(fromUs: 0, toUs: 240_000_000, at: 2_500_000)
+    await fixture.playback.step(.earlier)
+    #expect(fixture.player.seeks == [[1_000_000, 500_000]])
+}
+
+@MainActor @Test func aStepEarlierAtTheStartStaysAtTheStart() async throws {
+    // The window starts at 30.2 s, and the player is 0.3 s after that.
+    let fixture = try await stepping(fromUs: 30_200_000, toUs: 270_200_000, at: 2_500_000)
+    await fixture.playback.step(.earlier)
+    #expect(fixture.player.seeks == [[2_200_000, 500_000]])
+}
+
+@MainActor @Test func aStepLaterNearTheEndStaysInsideTheWindow() async throws {
+    // The window ends at 30.8 s, and the player is 0.3 s before that.
+    let fixture = try await stepping(fromUs: -209_200_000, toUs: 30_800_000, at: 2_500_000)
+    await fixture.playback.step(.later)
+    #expect(fixture.player.seeks == [[2_800_000, 500_000]])
+}
+
+@MainActor @Test func aStepMovesThePlayheadAtOnce() async throws {
+    let fixture = try await stepping(fromUs: 0, toUs: 240_000_000, at: 500_000)
+    await fixture.playback.step(.later)
+    #expect(fixture.playback.playheadUs == 30_500_000)
+}
+
+@MainActor @Test func aStepOutsideAReadyWindowSeeksNowhere() async throws {
+    let fixture = try Fixture()
+    fixture.player.positionUs = 2_500_000
+    await fixture.playback.step(.later)
+    #expect(fixture.player.seeks.isEmpty)
+}
+
+@MainActor @Test func aStepBeforeThePlayerHasAPlaceSeeksNowhere() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    await fixture.playback.step(.later)
+    #expect(fixture.player.seeks.isEmpty)
+}
+
 @MainActor @Test func aToggleOfAPlayerThatPlaysPausesIt() async throws {
     let fixture = try Fixture()
     try await fixture.opened()
@@ -590,6 +694,186 @@ private struct Fixture {
     fixture.player.isPlaying = true
     fixture.playback.pause()
     #expect(fixture.player.calls.isEmpty)
+}
+
+@MainActor @Test func aResumeAfterAPausePlaysThePlayer() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.pause()
+    fixture.playback.resume()
+    #expect(fixture.player.calls == ["close", "open", "play", "pause", "play"])
+}
+
+@MainActor @Test func aResumedPlaybackSaysThatItPlays() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.pause()
+    fixture.playback.resume()
+    #expect(fixture.playback.isPlaying)
+}
+
+@MainActor @Test func aResumeWithoutAPauseDoesNothing() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.togglePlay()
+    fixture.playback.resume()
+    #expect(fixture.player.calls == ["close", "open", "play", "pause"])
+}
+
+@MainActor @Test func aPauseOfAPausedPlayerIsNotResumed() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.togglePlay()
+    fixture.playback.pause()
+    fixture.playback.resume()
+    #expect(fixture.player.calls == ["close", "open", "play", "pause"])
+}
+
+@MainActor @Test func aToggleAfterAPauseForgetsThePause() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.pause()
+    fixture.playback.togglePlay()
+    fixture.playback.togglePlay()
+    fixture.playback.resume()
+    #expect(fixture.player.calls == ["close", "open", "play", "pause", "play", "pause"])
+}
+
+@MainActor @Test func aResumeIsSpentOnceItPlayed() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.pause()
+    fixture.playback.resume()
+    // The player reached the end of the window, which nobody paused.
+    fixture.player.isPlaying = false
+    fixture.playback.resume()
+    #expect(fixture.player.calls == ["close", "open", "play", "pause", "play"])
+}
+
+@MainActor @Test func aSecondPauseBeforeAResumeIsStillResumed() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.pause()
+    fixture.playback.pause()
+    fixture.playback.resume()
+    #expect(fixture.player.calls == ["close", "open", "play", "pause", "play"])
+}
+
+@MainActor @Test func aWindowThatOpensKeepsThePauseOfTheScene() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.pause()
+    await fixture.settle(1, with: .success(try await sampleRecording())) { await $0.earlier() }
+    // The window that opened while the scene was away is held, and plays with the scene.
+    #expect(fixture.player.calls.suffix(2) == ["close", "open"])
+    fixture.playback.resume()
+    #expect(fixture.player.calls.last == "play")
+}
+
+@MainActor @Test func playbackThatIsLeftIsNotResumed() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.pause()
+    fixture.playback.close()
+    fixture.playback.resume()
+    #expect(fixture.player.calls.last == "close")
+}
+
+// A window that opens while the scene is away is held: its player is opened and not played,
+// until the scene is active or a person plays it.
+
+/// A ready window that a pause of the scene held: the pause arrived while the window was
+/// fetched.
+@MainActor private func held() async throws -> Fixture {
+    let fixture = try Fixture()
+    let running = Task { await fixture.playback.open() }
+    await fixture.loads.asked(1)
+    fixture.playback.pause()
+    fixture.loads.answer(0, with: .success(try await sampleRecording()))
+    await running.value
+    return fixture
+}
+
+@MainActor @Test func aPauseOfTheSceneWhileAWindowIsFetchedHoldsTheWindow() async throws {
+    let fixture = try await held()
+    #expect(fixture.player.calls == ["close", "open"])
+    #expect(fixture.playback.phase == .ready && !fixture.playback.isPlaying)
+}
+
+@MainActor @Test func aHeldWindowPlaysOnceTheSceneResumes() async throws {
+    let fixture = try await held()
+    fixture.playback.resume()
+    #expect(fixture.player.calls == ["close", "open", "play"] && fixture.playback.isPlaying)
+}
+
+@MainActor @Test func aResumeWhileAWindowIsFetchedLetsTheWindowPlay() async throws {
+    let fixture = try Fixture()
+    fixture.playback.pause()
+    let running = Task { await fixture.playback.open() }
+    await fixture.loads.asked(1)
+    fixture.playback.resume()
+    fixture.loads.answer(0, with: .success(try await sampleRecording()))
+    await running.value
+    #expect(fixture.player.calls == ["close", "open", "play"] && fixture.playback.isPlaying)
+}
+
+@MainActor @Test func aPauseOfTheSceneBeforeAWindowIsOpenedHoldsTheWindow() async throws {
+    let fixture = try Fixture()
+    fixture.playback.pause()
+    try await fixture.opened()
+    #expect(fixture.player.calls == ["close", "open"] && !fixture.playback.isPlaying)
+}
+
+@MainActor @Test func aHeldWindowThatAPersonPlaysIsNotPlayedAgainByAResume() async throws {
+    let fixture = try await held()
+    fixture.playback.togglePlay()
+    fixture.playback.resume()
+    #expect(fixture.player.calls == ["close", "open", "play"] && fixture.playback.isPlaying)
+}
+
+@MainActor @Test func playbackThatIsLeftForgetsAPauseOfTheSceneThatFoundNoWindow() async throws {
+    let fixture = try Fixture()
+    fixture.playback.pause()
+    fixture.playback.close()
+    try await fixture.opened()
+    #expect(fixture.player.calls.suffix(2) == ["open", "play"])
+}
+
+// A pause of the scene is kept where a window was refused, failed, or recorded nothing too:
+// the scene is away whatever is shown. A window that is asked for there is held, and plays
+// once the scene is back.
+
+@MainActor @Test func aWindowAskedForAfterAPauseOfTheSceneInARefusedWindowIsHeld() async throws {
+    let fixture = try Fixture()
+    await fixture.settle(with: .failure(.offline))
+    fixture.playback.pause()
+    await fixture.settle(1, with: .success(try await sampleRecording())) { await $0.earlier() }
+    #expect(fixture.player.calls.suffix(2) == ["close", "open"] && !fixture.playback.isPlaying)
+    fixture.playback.resume()
+    #expect(fixture.player.calls.suffix(2) == ["open", "play"] && fixture.playback.isPlaying)
+}
+
+@MainActor @Test func aWindowAskedForAfterAPauseOfTheSceneInAFailedWindowIsHeld() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.player.failure = "the media did not arrive"
+    fixture.playback.tick()
+    fixture.player.failure = nil
+    fixture.playback.pause()
+    await fixture.settle(1, with: .success(try await sampleRecording())) { await $0.earlier() }
+    #expect(fixture.player.calls.suffix(2) == ["close", "open"] && !fixture.playback.isPlaying)
+    fixture.playback.resume()
+    #expect(fixture.player.calls.suffix(2) == ["open", "play"] && fixture.playback.isPlaying)
+}
+
+@MainActor @Test func aWindowAskedForAfterAPauseOfTheSceneWithNothingRecordedIsHeld() async throws {
+    let fixture = try Fixture()
+    await fixture.settle(with: .success(try await sampleRecording(nothing: true)))
+    fixture.playback.pause()
+    await fixture.settle(1, with: .success(try await sampleRecording())) { await $0.earlier() }
+    #expect(fixture.player.calls.suffix(2) == ["close", "open"] && !fixture.playback.isPlaying)
+    fixture.playback.resume()
+    #expect(fixture.player.calls.suffix(2) == ["open", "play"] && fixture.playback.isPlaying)
 }
 
 /// The two ends of what the marks of `playback` make, or nothing when they make no range.
@@ -808,6 +1092,124 @@ private let thirtyDays: Int64 = 30 * 24 * hour
     #expect(fixture.playback.eventAtPlayhead == nil)
 }
 
+/// Whether `change` tells what reads `read` of a model that it changed, as Observation
+/// tells a view whose body reads it.
+@MainActor private func tells(_ read: () -> Void, when change: () -> Void) -> Bool {
+    let told = Mutex(false)
+    withObservationTracking(read) {
+        told.withLock { $0 = true }
+    }
+    change()
+    return told.withLock { $0 }
+}
+
+@MainActor @Test func aTickWithinReachOfTheSameEventSetsNoEventAtThePlayhead() async throws {
+    let fixture = try await nearTheMotion()
+    let playback = fixture.playback
+    // From 10.5 s to 11.5 s: half a second before the motion at 11 s, then half after it.
+    let told = tells(
+        { _ = playback.eventAtPlayhead },
+        when: {
+            fixture.player.positionUs = 1_500_000
+            playback.tick()
+        })
+    #expect(playback.playheadUs == 11_500_000 && playback.eventAtPlayhead?.id == 8)
+    #expect(!told)
+}
+
+@MainActor @Test func aReadingThatMovesThePlayheadTellsOnlyWhatReadsThePlayhead() async throws {
+    let fixture = try await nearTheMotion()
+    let playback = fixture.playback
+    // What the screen of playback, its rows, and the ground of its bar read: all but the
+    // playhead, which the clock and the overlay of the bar read.
+    let screen = {
+        _ = playback.phase
+        _ = playback.choice
+        _ = playback.canGoLater
+        _ = playback.isPlaying
+        _ = playback.canClearMarks
+        _ = playback.marksCaption
+        _ = playback.canExport
+        _ = playback.timeline
+        _ = playback.segments
+        _ = playback.events
+        _ = playback.eventAtPlayhead
+        _ = playback.keepRefusal
+    }
+    let told = tells(
+        screen,
+        when: {
+            fixture.player.positionUs = 1_500_000
+            playback.tick()
+        })
+    #expect(playback.playheadUs == 11_500_000)
+    #expect(!told)
+}
+
+@MainActor @Test func aReadingOfAPlayerThatStandsStillTellsNothing() async throws {
+    let fixture = try await nearTheMotion()
+    let playback = fixture.playback
+    let read = {
+        _ = playback.playheadUs
+        _ = playback.isPlaying
+        _ = playback.eventAtPlayhead
+    }
+    let told = tells(read, when: { playback.tick() })
+    #expect(!told)
+}
+
+@MainActor @Test func aTickPastTheEventClearsTheEventAtThePlayhead() async throws {
+    let fixture = try await nearTheMotion()
+    fixture.player.positionUs = 2_500_000
+    fixture.playback.tick()
+    #expect(fixture.playback.playheadUs == 30_500_000 && fixture.playback.eventAtPlayhead == nil)
+}
+
+@MainActor @Test func aTickThatReachesAnEventTellsWhatReadsTheEventAtThePlayhead() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.player.positionUs = 2_500_000
+    fixture.playback.tick()
+    let playback = fixture.playback
+    let told = tells(
+        { _ = playback.eventAtPlayhead },
+        when: {
+            fixture.player.positionUs = 500_000
+            playback.tick()
+        })
+    #expect(told && playback.eventAtPlayhead?.id == 8)
+}
+
+@MainActor @Test func aWindowThatOpensShowsAtOnceTheEventAtItsPlayhead() async throws {
+    let fixture = try Fixture()
+    fixture.player.positionUs = 500_000
+    try await fixture.opened()
+    #expect(fixture.playback.eventAtPlayhead?.id == 8)
+}
+
+@MainActor @Test func aWindowThatIsFetchedHasNoEventAtThePlayhead() async throws {
+    let fixture = try await nearTheMotion()
+    let running = Task { await fixture.playback.earlier() }
+    await fixture.loads.asked(2)
+    #expect(fixture.playback.eventAtPlayhead == nil)
+    fixture.loads.answer(1, with: .failure(.offline))
+    await running.value
+}
+
+@MainActor @Test func playbackThatIsLeftHasNoEventAtThePlayhead() async throws {
+    let fixture = try await nearTheMotion()
+    fixture.playback.close()
+    #expect(fixture.playback.eventAtPlayhead == nil)
+}
+
+@MainActor @Test func anEventThatWasReleasedShowsAsReleasedAtThePlayhead() async throws {
+    let fixture = try await nearTheMotion()
+    await fixture.playback.toggleKeep()
+    await fixture.playback.toggleKeep()
+    let event = fixture.playback.eventAtPlayhead
+    #expect(event?.id == 8 && event?.retainUntil == nil)
+}
+
 @MainActor @Test func keepingKeepsTheEventAtThePlayheadForThirtyDaysFromThePresent() async throws {
     let fixture = try await nearTheMotion()
     await fixture.playback.toggleKeep()
@@ -962,6 +1364,52 @@ private let thirtyDays: Int64 = 30 * 24 * hour
     await fixture.playback.export.settled()
 }
 
+@MainActor @Test func aMarkedRangeCanBeExported() async throws {
+    #expect(try await marked().playback.canExport)
+}
+
+@MainActor @Test func oneMarkAloneCannotBeExported() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.player.positionUs = 500_000
+    fixture.playback.markIn()
+    #expect(!fixture.playback.canExport)
+}
+
+@MainActor @Test func aRangeTheApiDoesNotTakeCannotBeExported() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.markInUs = 0
+    fixture.playback.markOutUs = 7 * 24 * hour + 1
+    #expect(!fixture.playback.canExport)
+}
+
+@MainActor @Test func aWindowWithNoMarkHasNoneToClear() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    #expect(!fixture.playback.canClearMarks)
+}
+
+@MainActor @Test func anInMarkAloneCanBeCleared() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.markInUs = 10_500_000
+    #expect(fixture.playback.canClearMarks)
+}
+
+@MainActor @Test func anOutMarkAloneCanBeCleared() async throws {
+    let fixture = try Fixture()
+    try await fixture.opened()
+    fixture.playback.markOutUs = 10_500_000
+    #expect(fixture.playback.canClearMarks)
+}
+
+@MainActor @Test func clearedMarksLeaveNoneToClear() async throws {
+    let fixture = try await marked()
+    fixture.playback.clearMarks()
+    #expect(!fixture.playback.canClearMarks)
+}
+
 /// The words about the marks `markIn` and `markOut` of a ready window.
 @MainActor private func caption(markIn: Int64?, markOut: Int64?) async throws -> String? {
     let fixture = try Fixture()
@@ -1070,4 +1518,66 @@ private let eventWords: [(EventRecord, String)] = [
 @Test(arguments: eventWords)
 func anEventHasItsWords(event: EventRecord, words: String) {
     #expect(event.words == words)
+}
+
+@MainActor @Test func aStepEarlierAfterAGapLongerThanAStepCrossesTheGap() async throws {
+    // A window of two minutes, so a step is 10 s. The sample recorded from 10 s to 12 s and
+    // from 30 s on: a gap of 18 s. The player is at the first instant after the gap, 30 s.
+    // A step to 20 s would play from 30 s again, so the step goes on to 10 s, which is
+    // within reach of the motion at 11 s.
+    let fixture = try await stepping(fromUs: 0, toUs: 120_000_000, at: 2_000_000)
+    await fixture.playback.step(.earlier)
+    #expect(fixture.player.seeks.map(\.first) == [1_000_000])
+}
+
+@MainActor @Test func aStepEarlierWithinReachOfAnEventInAGapCrossesTheGap() async throws {
+    // A window of two minutes, so a step is 10 s. The sample recorded from 10 s to 12 s and
+    // from 30 s on, and the one event of this window is at 13 s, in the gap. The player is at
+    // the first instant after the gap, 30 s. A step to 20 s would play from 30 s again. A
+    // step to 10 s is within reach of the event, and a seek to the event plays from 30 s
+    // too. So the step goes on to the start of the window, which plays from 10 s.
+    let inTheGap = [
+        EventRecord(id: 9, kind: .named("motion"), nvrTime: 13_000_000, retainUntil: nil)
+    ]
+    let fixture = try await stepping(
+        fromUs: 0, toUs: 120_000_000, at: 2_000_000, events: inTheGap)
+    await fixture.playback.step(.earlier)
+    #expect(fixture.player.seeks.map(\.first) == [0])
+}
+
+@MainActor @Test func aStepEarlierInsideASpanAfterAGapLandsAtTheStartOfTheSpan() async throws {
+    // From 30.5 s a step to 20.5 s plays from 30 s, which is earlier, so the step ends there.
+    let fixture = try await stepping(fromUs: 0, toUs: 120_000_000, at: 2_500_000)
+    await fixture.playback.step(.earlier)
+    #expect(fixture.player.seeks.map(\.first) == [2_000_000])
+}
+
+@MainActor @Test func aStepEarlierWithNothingRecordedBeforeStaysWhereItIs() async throws {
+    // The player is at the first recorded instant, 10 s, in a window from 0 s. Each earlier
+    // place plays from 10 s, and the step ends at the start of the window.
+    let fixture = try await stepping(fromUs: 0, toUs: 120_000_000, at: 0)
+    await fixture.playback.step(.earlier)
+    #expect(fixture.player.seeks.map(\.first) == [0])
+}
+
+@MainActor @Test func aStepFromAPlayheadOutsideTheWindowStaysInside() async throws {
+    // The window is from 31 s to 151 s, and the player is at 30.5 s, before its start.
+    let before = try await stepping(fromUs: 31_000_000, toUs: 151_000_000, at: 2_500_000)
+    await before.playback.step(.earlier)
+    #expect(before.player.seeks.map(\.first) == [3_000_000])
+    // The window is from -120 s to 30 s, and the player is at 30.5 s, past its end.
+    let past = try await stepping(fromUs: -120_000_000, toUs: 30_000_000, at: 2_500_000)
+    await past.playback.step(.later)
+    #expect(past.player.seeks.map(\.first) == [2_000_000])
+}
+
+@MainActor @Test func aStepFromAFragmentAtTheStartOfTimeSeeksInsideTheWindow() async throws {
+    let fixture = try Fixture()
+    await fixture.settle(with: .success(try await recordingWithAFragmentAtTheStartOfTime()))
+    #expect(fixture.playback.phase == .ready)
+    // A player that opens stands at the start of its playlist, in the first fragment, whose
+    // time is as far before the window as a time can be.
+    fixture.player.positionUs = 0
+    await fixture.playback.step(.later)
+    #expect(fixture.player.seeks.count == 1)
 }

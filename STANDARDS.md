@@ -44,7 +44,7 @@ Where the sources conflict, the order of precedence is:
 | MSRV | `cargo +1.92.0 test --workspace --locked` (`rust-version` in `Cargo.toml`) | CI |
 | Reference pack | `just references-check` (the snapshots match `manifest.json`; the maintenance tool's tests) | CI |
 | Viewer display tests | `just display-test` (the `#[ignore]`d tests of `iris-gui` that need a display, an H.264 encoder, or GStreamer's plugins, on a virtual display) | after any change to `iris-gui` |
-| Apple viewer | `just apple-check` (on a Mac: the binding packaged, `swift format lint --strict` over the hand-written Swift, the tests of the Swift package, and the signed builds of the app) | after any change to `apple/` or `crates/iris-ffi` |
+| Apple viewer | `just apple-check` (on a Mac: the binding packaged, `swift format lint --strict` over the hand-written Swift, the tests of the Swift package on macOS and in an iOS simulator, and the signed builds of the app) | after any change to `apple/` or `crates/iris-ffi` |
 | Before a push | `just ci`: every row above that CI runs, and `just ext4-test` (the tests with their temporary files on ext4, as a CI runner has them) | required |
 | Mutation testing | `just mutants FILE...` (cargo-mutants on a copy of the committed tree; a surviving mutant is logic no test pins down) | on demand, for format, timing, and parsing code |
 
@@ -86,8 +86,17 @@ comments under the rules of sentence length, barred phrases, `the core`, and pos
 the documentation comments under the rules of timeless words and narration too. A code span
 there is checked when it has the shape of a path or a call, and the names of the tree's Swift
 code count as names the tree holds. It refuses a function under `@Test` whose name joins two
-behaviours with `And`. The width of a Swift line is left to `swift format`. In the tree: each
-crate's `README.md`, `AGENTS.md`, crate documentation, and line in the layout of `AGENTS.md`;
+behaviours with `And`, except where `And` follows a capital letter: `aBAndC` passes. It refuses
+Swift code that names a preference suite by anything but the
+string literal `"irisd-test"`, in a call or a declaration whose first label is `suiteName`. A
+suite named per run leaves a file, and a descriptor of the preferences daemon, at each run. In
+one test target of a Swift package, a directory directly under a `Tests` directory, it refuses
+two functions under `@Test` of one name. The name is the identifier alone: two tests whose
+names differ only in parameters are refused, and so are two of one name inside two types.
+`xcodebuild` runs two such tests under one identifier, loses its connection to the test
+process, and reports success for a part of the run. The
+width of a Swift line is left to `swift format`. In the tree: each crate's `README.md`,
+`AGENTS.md`, crate documentation, and line in the layout of `AGENTS.md`;
 each fuzz target's `[[bin]]` and `fuzz/README.md` row. In each library crate
 it refuses a public module or item that a user can name and whose rustdoc holds neither an
 example nor a sentence that says *example* and links one (C-EXAMPLE). A constant or a static
@@ -107,13 +116,16 @@ tell apart. So do the rules of sentence length, phrases, `the core`, and possess
 read meaning from words. So does the rule of names in code spans, which cannot tell a name of
 another system from a name the tree has lost. The rule of examples takes them too: it tells
 from declarations alone what a user can name. So does the rule of error texts, which reads the
-strings of a crate's tests and not what each test asserts. Their waivers also cover the text
-written before each rule, and a count falls as a file is brought to its rule. The other rules
-have no exceptions beyond the published texts `standards.toml` lists as allowed. A reviewer
-still decides what no program can: whether the research behind a change was adequate, whether
-a document is true, whether a parser that faces the network has its fuzz target, whether a
-commit is one change, and whether a text that uses none of those phrases still tells a story
-in place of a fact.
+strings of a crate's tests and not what each test asserts. So does the rule of preference
+suites, which reads a label that a call of another API may carry. Their waivers also cover the
+text written before each rule, and a count falls as a file is brought to its rule. The other
+rules have no exceptions beyond the published texts `standards.toml` lists as allowed. The
+rule of one name in a test target is among them: a waiver would let a run lose its tests, and
+a test that is refused is renamed. A
+reviewer still decides what no program can: whether the research behind a change was adequate,
+whether a document is true, whether a parser that faces the network has its fuzz target,
+whether a commit is one change, and whether a text that uses none of those phrases still tells
+a story in place of a fact.
 
 ## 2. Formatting (Rust Style Guide)
 

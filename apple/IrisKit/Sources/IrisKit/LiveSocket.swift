@@ -77,22 +77,33 @@ private struct Ended: LiveSocket {
     func close() {}
 }
 
-/// One result of the race between a receive and the clock of silence.
-private enum RaceResult: Sendable {
-    /// The message, or the end, that the receive gave.
-    case received(LiveReceived)
-    /// The clock reached the limit of silence.
-    case silent
-    /// The clock's sleep was cancelled, so it decides nothing.
-    case cancelled
-}
-
-/// A session over one `URLSessionWebSocketTask`.
+/// A session over one `URLSessionWebSocketTask`, which one reader receives from, one message
+/// after another.
+///
+/// One watchdog times the silence of the session, from its first `receive()` to its end. It
+/// sleeps until the wait that is open has lasted the limit, and ends the session as failed
+/// when that wait is still open then. A wait is that of one `receive()`, so the time a reader
+/// spends on a message counts for nothing. The wait of a task that is cancelled is not timed:
+/// what cancels the task of a feed closes its session.
 private final class TaskSocket: LiveSocket {
     private struct State {
         var resumed = false
         var closed = false
         var end: LiveReceived?
+        /// When the wait that is open began, or nothing while no wait is timed.
+        var waitingSince: ContinuousClock.Instant?
+        /// The watchdog of the session, from its first `receive()` to its end.
+        var watchdog: Task<Void, Never>?
+    }
+
+    /// What the watchdog does once it wakes.
+    private enum Watch {
+        /// It sleeps again, until the instant given.
+        case sleep(until: ContinuousClock.Instant)
+        /// The wait that is open lasted the limit: the session has ended as silent.
+        case silent
+        /// The session has ended or was closed, and there is nothing to watch.
+        case done
     }
 
     private let task: URLSessionWebSocketTask
@@ -104,10 +115,18 @@ private final class TaskSocket: LiveSocket {
         self.silence = silence
     }
 
+    deinit {
+        state.withLock { $0.watchdog }?.cancel()
+    }
+
     func receive() async -> LiveReceived {
+        let began = ContinuousClock.now
         let (end, resume) = state.withLock { state in
             let resume = !state.resumed
             state.resumed = true
+            if state.end == nil {
+                state.waitingSince = began
+            }
             return (state.end, resume)
         }
         if let end {
@@ -115,57 +134,101 @@ private final class TaskSocket: LiveSocket {
         }
         if resume {
             task.resume()
+            watch(from: began)
         }
-        return await withTaskGroup(of: RaceResult.self) { group in
-            group.addTask {
-                do {
-                    switch try await self.task.receive() {
-                    case .data(let data):
-                        return .received(.message(data))
-                    case .string:
-                        return .received(.ended(.failed, "a text message"))
-                    @unknown default:
-                        return .received(.ended(.failed, "a message of an unknown kind"))
-                    }
-                } catch {
-                    let status = (self.task.response as? HTTPURLResponse)?.statusCode
-                    return .received(
-                        ending(of: error, closeCode: self.task.closeCode.rawValue, status: status))
-                }
+        let got = await withTaskCancellationHandler {
+            await next()
+        } onCancel: {
+            state.withLock { $0.waitingSince = nil }
+        }
+        // The watchdog may have ended the session while the message arrived: its end stands.
+        let ended = state.withLock { state in
+            state.waitingSince = nil
+            return state.end
+        }
+        if let ended {
+            return ended
+        }
+        guard case .ended = got else {
+            return got
+        }
+        return finish(got)
+    }
+
+    /// The next message of the task, or how the task ended.
+    private func next() async -> LiveReceived {
+        do {
+            switch try await task.receive() {
+            case .data(let data):
+                return .message(data)
+            case .string:
+                return .ended(.failed, "a text message")
+            @unknown default:
+                return .ended(.failed, "a message of an unknown kind")
             }
-            group.addTask {
-                do {
-                    try await Task.sleep(for: self.silence)
-                    return .silent
-                } catch {
-                    return .cancelled
-                }
-            }
-            for await result in group {
-                switch result {
-                case .cancelled:
-                    continue
-                case .received(let got):
-                    group.cancelAll()
-                    return decision(got)
-                case .silent:
-                    // The end is kept and the task cancelled, which ends the receive that waits: the
-                    // group ends with it, and what that receive gives does not replace the kept end.
-                    return finish(.ended(.failed, silenceText(silence)))
-                }
-            }
-            // The receive always gives a result, so the group does not end without a decision.
-            return finish(.ended(.failed, "the receive gave nothing"))
+        } catch {
+            let status = (task.response as? HTTPURLResponse)?.statusCode
+            return ending(of: error, closeCode: task.closeCode.rawValue, status: status)
         }
     }
 
-    /// The decision of a receive's result: its message, or its end, kept by `finish`.
-    private func decision(_ got: LiveReceived) -> LiveReceived {
-        switch got {
-        case .message(let data):
-            return .message(data)
-        case .ended(let end, let text):
-            return finish(.ended(end, text))
+    /// Starts the watchdog of a session whose first wait began at `began`.
+    private func watch(from began: ContinuousClock.Instant) {
+        let silence = silence
+        let watchdog = Task { [weak self] in
+            var wake = began + silence
+            while true {
+                do {
+                    try await ContinuousClock().sleep(until: wake)
+                } catch {
+                    return
+                }
+                guard let self else {
+                    return
+                }
+                switch self.watched(at: .now) {
+                case .sleep(let until):
+                    wake = until
+                case .silent:
+                    // The end is kept, and the task is cancelled here, which ends the
+                    // receive that waits: what that receive gives does not replace the end.
+                    self.task.cancel(with: .goingAway, reason: nil)
+                    return
+                case .done:
+                    return
+                }
+            }
+        }
+        let ended = state.withLock { state in
+            state.watchdog = watchdog
+            return state.end != nil
+        }
+        if ended {
+            watchdog.cancel()
+        }
+    }
+
+    /// What the watchdog does at `now`. A wait that has lasted the limit ends the session
+    /// as failed, in the one step that finds the wait open. So a message that arrives
+    /// beside that step opens no wait for the end to cut. With no wait open, no wait can
+    /// last the limit before the limit has passed from `now`.
+    private func watched(at now: ContinuousClock.Instant) -> Watch {
+        state.withLock { state in
+            // A session that was closed ends as closed, whatever it heard.
+            if state.end != nil || state.closed {
+                return .done
+            }
+            guard let since = state.waitingSince else {
+                return .sleep(until: now + silence)
+            }
+            let limit = since + silence
+            guard limit <= now else {
+                return .sleep(until: limit)
+            }
+            state.end = .ended(.failed, silenceText(silence))
+            state.waitingSince = nil
+            state.watchdog = nil
+            return .silent
         }
     }
 
@@ -174,14 +237,17 @@ private final class TaskSocket: LiveSocket {
         task.cancel(with: .goingAway, reason: nil)
     }
 
-    /// Keeps the end of the session, which is `.closed` once the view has closed it, and
-    /// closes the task.
+    /// Keeps the end of the session, which is `.closed` once the view has closed it, stops
+    /// the watchdog, and closes the task.
     private func finish(_ end: LiveReceived) -> LiveReceived {
-        let kept = state.withLock { state in
+        let (kept, watchdog) = state.withLock { state in
             let kept = state.end ?? (state.closed ? .ended(.closed, nil) : end)
             state.end = kept
-            return kept
+            state.waitingSince = nil
+            defer { state.watchdog = nil }
+            return (kept, state.watchdog)
         }
+        watchdog?.cancel()
         task.cancel(with: .goingAway, reason: nil)
         return kept
     }
@@ -199,7 +265,8 @@ private final class TaskSocket: LiveSocket {
 ///   the request timeout of the URL loading system, which ends an unanswered handshake and
 ///   not a silent session (`docs/research/15-apple-clients.md` §3.21).
 ///
-/// Its session follows no redirect and keeps no cookie, as the session of `Transport` does.
+/// Its session has the configuration of every session of the viewer, so it keeps no cookie,
+/// and it follows no redirect, as the session of `Transport` does.
 final class LiveSockets: LiveConnecting {
     private let session: URLSession
 
@@ -209,12 +276,8 @@ final class LiveSockets: LiveConnecting {
     /// Makes the sockets of one viewer, whose session no other code shares.
     init(silence: Duration = .seconds(liveSilence())) {
         self.silence = silence
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.waitsForConnectivity = false
         session = URLSession(
-            configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+            configuration: sessionConfiguration(), delegate: NoRedirects(), delegateQueue: nil)
     }
 
     func socket(to url: String, bearer: Bearer) -> any LiveSocket {
@@ -222,7 +285,7 @@ final class LiveSockets: LiveConnecting {
             return Ended(end: .ended(.failed, "the live URL does not parse"))
         }
         var request = URLRequest(url: parsed)
-        request.setValue("Bearer \(bearer.token)", forHTTPHeaderField: "Authorization")
+        request.authorize(with: bearer)
         let task = session.webSocketTask(with: request)
         task.maximumMessageSize = Int(clamping: liveMessageBytes())
         return TaskSocket(task, silence: silence)

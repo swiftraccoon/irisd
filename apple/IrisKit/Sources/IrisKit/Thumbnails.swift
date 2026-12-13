@@ -68,9 +68,12 @@ public final class Thumbnails {
     func load(window: TimeWindow, segments: [Segment]) {
         clear()
         let mine = attempt
-        let kept = thumbnailTimes(window: window, segments: segments, slots: UInt32(Self.count))
         slots = [Slot](repeating: .nothing, count: Self.count)
-        for slot in kept where slots.indices.contains(Int(slot.slot)) {
+        // A slot outside the strip is dropped here, once, for the marks below and for the
+        // fetch, which both index the strip by it.
+        let kept = thumbnailTimes(window: window, segments: segments, slots: UInt32(Self.count))
+            .filter { slots.indices.contains(Int($0.slot)) }
+        for slot in kept {
             slots[Int(slot.slot)] = .loading
             times[Int(slot.slot)] = slot.time
         }
@@ -78,6 +81,7 @@ public final class Thumbnails {
     }
 
     /// Fetches the keyframe of each of `kept`, two at once, as the load numbered `mine`.
+    /// Each of `kept` is a slot of the strip.
     private func fetch(_ kept: [ThumbnailSlot], as mine: Int) async {
         var waiting = kept.makeIterator()
         await withTaskGroup(of: (Int, CGImage?).self) { group in

@@ -40,7 +40,7 @@ let userInitiatedActivity: Activity = {
 
 /// One download: the delegate of its session, which decides at the head of the answer what
 /// becomes of the body.
-private final class DownloadRun: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate,
+final class DownloadRun: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate,
     Sendable
 {
     /// How far a download is.
@@ -60,7 +60,8 @@ private final class DownloadRun: NSObject, URLSessionDataDelegate, URLSessionDow
 
     private struct State {
         var stage = Stage.asked
-        var ending: CheckedContinuation<Void, any Error>?
+        /// Whether the task has ended. Its first end is the end of the download.
+        var ended = false
     }
 
     private let request: HttpRequest
@@ -69,6 +70,7 @@ private final class DownloadRun: NSObject, URLSessionDataDelegate, URLSessionDow
     private let whole: @Sendable (URL) throws -> Void
     private let progress: @Sendable (Int64) -> Void
     private let state = Mutex(State())
+    private let ending = TaskEnd<Void>()
 
     init(
         request: HttpRequest, file: URL,
@@ -83,12 +85,12 @@ private final class DownloadRun: NSObject, URLSessionDataDelegate, URLSessionDow
         self.progress = progress
     }
 
-    /// Waits for the end of `task`, which this starts.
+    /// Waits for the end of `task`, which this starts. A task that ended before the wait,
+    /// as the task of a session that was cancelled does, is not started and gives its end.
+    ///
+    /// - Throws: what `Downloading.download` throws.
     func end(of task: URLSessionTask) async throws {
-        try await withCheckedThrowingContinuation { continuation in
-            state.withLock { $0.ending = continuation }
-            task.resume()
-        }
+        try await ending.value(of: task)
     }
 
     /// The head decides. A body that the rule of the request reads is read for the check.
@@ -101,28 +103,26 @@ private final class DownloadRun: NSObject, URLSessionDataDelegate, URLSessionDow
         _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
-        guard let answer = response as? HTTPURLResponse,
-            let status = UInt16(exactly: answer.statusCode)
-        else {
-            state.withLock { $0.stage = .failed(URLError(.badServerResponse)) }
+        let answered: Answered
+        do {
+            answered = try IrisKit.answered(response, to: request)
+        } catch {
+            state.withLock { $0.stage = .failed(error) }
             completionHandler(.cancel)
             return
         }
-        let contentType = headerText(answer.value(forHTTPHeaderField: "Content-Type"))
-        let head = AnswerHead(
-            status: status, contentType: contentType,
-            finalUrl: answer.url?.absoluteString ?? request.url())
-        if let limit = limit(of: request.bodyToRead(status: status, contentType: contentType)) {
-            let codedAnswer = carriesCoding(answer)
+        let head = answered.head
+        if let limit = answered.limit {
+            let coded = answered.coded
             state.withLock {
-                $0.stage = .reading(head: head, limit: limit, body: codedAnswer ? nil : Data())
+                $0.stage = .reading(head: head, limit: limit, body: coded ? nil : Data())
             }
-            completionHandler(codedAnswer ? .cancel : .allow)
+            completionHandler(coded ? .cancel : .allow)
             return
         }
         do {
             try check(head, nil)
-            if carriesCoding(answer) {
+            if answered.coded {
                 throw URLError(.cannotDecodeContentData)
             }
             state.withLock { $0.stage = .downloading }
@@ -192,11 +192,14 @@ private final class DownloadRun: NSObject, URLSessionDataDelegate, URLSessionDow
     func urlSession(
         _ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?
     ) {
-        let (stage, ending) = state.withLock { state in
-            defer { state.ending = nil }
-            return (state.stage, state.ending)
+        let stage: Stage? = state.withLock { state in
+            defer { state.ended = true }
+            return state.ended ? nil : state.stage
         }
-        ending?.resume(with: Result { try self.outcome(of: stage, error: error) })
+        guard let stage else {
+            return
+        }
+        ending.set(Result { try self.outcome(of: stage, error: error) })
     }
 
     /// What a task that ended at `stage` with `error` comes to.
@@ -251,20 +254,23 @@ final class Downloader: Downloading, Sendable {
         progress: @escaping @Sendable (Int64) -> Void
     ) async throws {
         let sent = try urlRequest(for: request, bearer: bearer)
+        // A download whose task is cancelled before it starts asks nothing.
+        guard !Task.isCancelled else {
+            throw URLError(.cancelled)
+        }
         let end = activity()
         defer { end() }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.waitsForConnectivity = false
         let run = DownloadRun(
             request: request, file: file, check: check, whole: whole, progress: progress)
-        let session = URLSession(configuration: configuration, delegate: run, delegateQueue: nil)
+        let session = URLSession(
+            configuration: sessionConfiguration(), delegate: run, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
+        // The task is made before a cancel can end the session. A session that has ended
+        // makes no task: the platform raises an exception, or hands back a task that never
+        // ends.
+        let task = session.dataTask(with: sent)
         try await withTaskCancellationHandler {
-            try await run.end(of: session.dataTask(with: sent))
+            try await run.end(of: task)
         } onCancel: {
             session.invalidateAndCancel()
         }

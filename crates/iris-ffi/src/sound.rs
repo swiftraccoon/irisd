@@ -1,7 +1,7 @@
 //! The sound of a live view against its picture, as Swift asks it: the rule
 //! of `iris_client::sound_clock` behind an object.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iris_client::sound_clock::{self, Engagement, Medium, Placement};
@@ -61,6 +61,12 @@ pub struct Placement {
 /// the picture. A viewer hands it each fragment of either feed and puts in
 /// force each [`Placement`] it returns.
 ///
+/// # Panics
+///
+/// A method panics when the lock is poisoned, which takes a panic in another
+/// caller that holds it. The release profile aborts at that panic instead
+/// (`panic = "abort"`).
+///
 /// # Example
 ///
 /// ```
@@ -92,7 +98,7 @@ pub struct Placement {
 ///     })
 /// );
 /// ```
-#[derive(Debug, Object)]
+#[derive(Debug, Default, Object)]
 pub struct SoundClock(Mutex<sound_clock::SoundClock>);
 
 #[uniffi::export]
@@ -102,7 +108,7 @@ impl SoundClock {
     #[must_use]
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(sound_clock::SoundClock::new())))
+        Arc::new(Self::default())
     }
 
     /// A clock that has placed nothing and holds the picture from the first
@@ -144,16 +150,17 @@ impl SoundClock {
     /// clock that holds the picture. A media time below zero, and a time whose
     /// nanoseconds pass `i64::MAX`, give nothing and leave the clock as it was.
     /// The example on [`SoundClock`] notes three fragments.
+    ///
+    /// # Panics
+    ///
+    /// When the lock is poisoned (see [`SoundClock`]).
     #[must_use]
     pub fn fragment(&self, feed: Medium, media_ticks: i64, running_ns: u64) -> Option<Placement> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .fragment(
-                feed,
-                MediaTicks::new(media_ticks),
-                Duration::from_nanos(running_ns),
-            )
+        self.0.lock().expect("sound clock").fragment(
+            feed,
+            MediaTicks::new(media_ticks),
+            Duration::from_nanos(running_ns),
+        )
     }
 
     /// Starts `feed` over, as after its reconnection: its next fragment
@@ -161,16 +168,19 @@ impl SoundClock {
     /// `iris-client` says. A viewer calls it before it hands over the first
     /// fragment of the next session of the feed. The example on
     /// [`SoundClock`] restarts the sound.
+    ///
+    /// # Panics
+    ///
+    /// When the lock is poisoned (see [`SoundClock`]).
     pub fn restart(&self, feed: Medium) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .restart(feed);
+        self.0.lock().expect("sound clock").restart(feed);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use super::*;
 
     /// Nanoseconds in a millisecond.
@@ -282,6 +292,38 @@ mod tests {
                 engaged: Engagement::Unchanged,
             })
         );
+    }
+
+    /// A clock whose lock is poisoned: a thread panicked while it held the
+    /// lock.
+    fn poisoned() -> Arc<SoundClock> {
+        let clock = SoundClock::new();
+        let held = Arc::clone(&clock);
+        let holder = thread::spawn(move || {
+            let _guard = held.0.lock().expect("sound clock");
+            panic!("a panic that holds the lock");
+        });
+        assert!(holder.join().is_err());
+        clock
+    }
+
+    /// Whether `call` panics.
+    fn panics(call: impl FnOnce() + Send + 'static) -> bool {
+        thread::spawn(call).join().is_err()
+    }
+
+    #[test]
+    fn a_clock_whose_lock_is_poisoned_notes_no_fragment() {
+        let clock = poisoned();
+        assert!(panics(move || {
+            let _ = clock.fragment(Medium::Audio, ticks(250), 7_040 * MS);
+        }));
+    }
+
+    #[test]
+    fn a_clock_whose_lock_is_poisoned_restarts_no_feed() {
+        let clock = poisoned();
+        assert!(panics(move || clock.restart(Medium::Audio)));
     }
 
     #[test]

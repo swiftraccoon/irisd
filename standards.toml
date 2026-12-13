@@ -2864,12 +2864,6 @@ reason = "written before the rule; brought to it when the file next changes"
 
 [[waiver]]
 rule = "test-name-and"
-path = "crates/iris-tools/src/standards/installation.rs"
-count = 1
-reason = "written before the rule; brought to it when the file next changes"
-
-[[waiver]]
-rule = "test-name-and"
 path = "crates/iris-tools/src/standards/markdown.rs"
 count = 3
 reason = "written before the rule; brought to it when the file next changes"

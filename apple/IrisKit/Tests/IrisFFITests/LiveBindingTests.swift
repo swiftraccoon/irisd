@@ -61,6 +61,10 @@ private func syncSample() throws -> LiveSample {
     #expect(liveMessageBytes() == 16_777_217)
 }
 
+@Test func theLimitOfSilenceOfALiveSessionIsTenSeconds() {
+    #expect(liveSilence() == 10)
+}
+
 @Test func aSecondOfMediaTimeIs90000Ticks() {
     #expect(mediaTimescale() == 90_000)
 }
@@ -184,6 +188,13 @@ private func engagedClock() -> SoundClock {
     let clock = SoundClock()
     let placed = clock.fragment(feed: .video, mediaTicks: 100 * 90_000, runningNs: 7_000_000_000)
     #expect(placed == nil)
+}
+
+@Test func aClockThatHoldsThePicturePlacesItAlone() {
+    let clock = SoundClock.holdingPicture()
+    let placed = clock.fragment(feed: .video, mediaTicks: 100 * 90_000, runningNs: 7_000_000_000)
+    let alone = Placement(videoOffsetNs: 7_500_000_000, audioOffsetNs: nil, engaged: .engaged)
+    #expect(placed == alone)
 }
 
 @Test func theFirstFragmentOfTheSoundEngagesBothFeeds() {

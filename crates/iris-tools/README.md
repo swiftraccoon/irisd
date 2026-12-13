@@ -183,7 +183,9 @@ into its private root.
   `STANDARDS.md` and the root `AGENTS.md` that a program can decide (`STANDARDS.md` §1 lists
   them). `tree` reads every file git tracks or would track, so a breach is found before it is
   staged. It checks the names its documents give against the code of those files. It reads the
-  comments of a Swift file under the prose rules, and the names of its tests. It checks
+  comments of a Swift file under the prose rules, the names of its tests, and the name its
+  code gives a preference suite. It refuses two tests of one name in one test target of a
+  Swift package, which `xcodebuild` runs under one identifier. It checks
   the rustdoc of each public item of a library for an example, and each error text of a crate
   for a test that asserts it. `commits` reads each commit of a range, its message and the paths
   and lockfile packages it changes; `message` reads the message of the commit being made against
@@ -248,23 +250,46 @@ into its private root.
   two architectures, and macOS on two. It builds at the deployment targets iOS 27.0 and macOS
   27.0, in a target directory named for them. It merges the simulator libraries and the macOS
   libraries with `lipo`, generates the Swift from the macOS library with the generator that
-  `iris-ffi` builds, and assembles an XCFramework with `xcodebuild`. It writes the XCFramework
-  and the Swift under `apple/IrisKit/Generated/`, which git ignores. Before any build it lists
-  the graph of the binding with `cargo tree`. It stops when the graph holds `reqwest`, `tokio`,
-  `rustls`, `cc`, a crate of the `aws-lc` family, or a crate whose name ends in `-sys`. It
-  empties what an earlier run packaged only after every library is built. `just apple-ffi` runs
-  it.
+  `iris-ffi` builds, and assembles an XCFramework with `xcodebuild`. It packages the XCFramework
+  and the Swift in the directory `package/generated` of that target directory. It puts that
+  package under `apple/IrisKit/Generated/`, which git ignores, only when the two differ. They
+  differ in a byte of a file, in a file that one of them lacks, or in a file that one has beyond
+  the other. A package that is the same stays as it is, with its modification times, so the
+  builds that follow compile no Swift again for a binding that did not change. The last line of
+  the command says which it did: `the binding packaged`, or `the binding is the same as the one
+  packaged, which stays as it is`. Before any build it lists the graph of the binding for each
+  of the five targets, in one call of `cargo tree`. It stops when a graph holds `reqwest`,
+  `tokio`, `rustls`, `cc`, a crate of the `aws-lc` family, or a crate whose name ends in `-sys`.
+  It empties its directory `package` only after every library is built, and a run that fails
+  leaves the package of an earlier run as it was. `just apple-ffi` runs it.
 - `iris-tools apple check` — on a Mac, checks the Swift tree of the Apple viewer. It runs
   `apple ffi` first. It then runs `swift format lint --strict --recursive` over the
   hand-written Swift that exists: the manifest, the sources, and the tests of the package, and
   the sources of the app. It never lints the generated Swift. It then runs `swift test` over
-  the package, with SwiftPM's build under `target/apple-swiftpm`. It then writes the Xcode
+  the package, with SwiftPM's build under `target/apple-swiftpm`. It then runs the tests of
+  the package in an iOS simulator, with `xcodebuild test` over the scheme `IrisKit-Package`
+  and its build under `target/apple-xcode-package`. It picks the simulator from what `xcrun
+  simctl list devices available --json` prints: an iPhone of the newest iOS runtime listed, a
+  booted one before any other. It boots, shuts down, and erases none, and it stops when no
+  iPhone is listed. It keeps the output of that run in `target/apple-simulator/xcodebuild.log`
+  and its result bundle in `target/apple-simulator/tests.xcresult`, and removes the bundle of
+  an earlier run first. The exit status of `xcodebuild` alone does not pass the run: a run
+  that lost its test process can end with success after a part of its tests
+  (`docs/research/15-apple-clients.md` §3.27). The run fails when `xcodebuild` fails. It fails
+  when the log holds `Restarting after unexpected exit` or `If you believe this error
+  represents a bug`, or a warning of the compiler at a place in a source file. It fails unless
+  the summary that `xcrun xcresulttool get test-results summary` gives says `Passed`, counts
+  no failed test, and counts at least one test. The error names each of these that failed,
+  the log, and the bundle. A run that passed prints one line with the tests that passed and
+  the tests that were skipped. It then writes the Xcode
   project with `xcodegen` and builds the app with `xcodebuild` for macOS, the iOS simulator,
   and iOS, under `target/apple-xcode`. Each build is signed with the team of
   `apple/Signing.local.xcconfig`, and may ask Apple for a provisioning profile. The command
   stops before anything else when that file is absent. It stops at the first command that
   fails. It stops too when the tests or a build of the app print a warning: those commands
-  end with success whatever the compiler warns of. `just apple-check` runs it.
+  end with success whatever the compiler warns of. Such a command runs to its end though
+  what it prints can be passed on no further, and a warning in what it prints still counts.
+  `just apple-check` runs it.
 - `iris-tools apple signing` — on a Mac, writes `apple/Signing.local.xcconfig`, which git
   ignores, when the file is absent. The file sets automatic signing, the team, and the bundle
   identifier of the app. It lists the Apple Development certificates with `security`, reads
@@ -288,7 +313,9 @@ into its private root.
   opens it. When `IRISD_API` and `IRISD_TOKEN` name a daemon, it first leaves both for the app
   in a file for its owner alone. The file is in the directory of Application Support, under
   the home directory, named by the bundle identifier of the signing file. The file is moved
-  into place whole, since the app reads it the moment it arrives. `just apple-mac` runs it.
+  into place whole, since the app reads it the moment it arrives. When the app cannot be
+  opened, the command removes the file, so the bearer stays in no file that no app reads.
+  `just apple-mac` runs it.
 - `iris-tools apple live` — on a Mac, packages the binding and runs the suite `LiveDaemon` of the
   Swift package alone. The suite fetches the camera list of a running daemon and checks it. It
   reads a live feed of each kind of the first camera: its sub stream, its main stream, and its

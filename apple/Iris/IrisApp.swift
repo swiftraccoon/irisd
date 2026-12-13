@@ -6,6 +6,8 @@ import SwiftUI
 /// the scene is a single window, and the app quits when that window closes.
 @main
 struct IrisApp: App {
+    /// The connection of the app to its daemon, which every view shows. It lives as long
+    /// as the app does.
     @State private var connection = Connection.live()
 
     /// The watch that tells the Mac app of a handoff that arrives while it is open.
@@ -33,7 +35,8 @@ struct IrisApp: App {
     var body: some Scene {
         #if os(macOS)
             // One window: a second one would connect again, and close what the first shows.
-            // The app quits when its window closes, so nothing plays on unseen.
+            // The app quits when its window closes, so a closed window plays nothing. A
+            // window that is open and not seen runs nothing either (`RootView`).
             Window("Iris", id: "main") { root }
         #else
             WindowGroup { root }

@@ -35,6 +35,8 @@ final class FakeDownloader: Downloading, Sendable {
         var asked: [Asked] = []
         var cancelled = 0
         var released = false
+        var reported = 0
+        var directories: [URL] = []
     }
 
     private let state = Mutex(State())
@@ -48,10 +50,23 @@ final class FakeDownloader: Downloading, Sendable {
     var asked: [Asked] { state.withLock { $0.asked } }
     /// How many downloads were cancelled.
     var cancelled: Int { state.withLock { $0.cancelled } }
+    /// How many counts of bytes the downloads reported.
+    var reported: Int { state.withLock { $0.reported } }
 
     /// Lets the downloads that wait end.
     func release() {
         state.withLock { $0.released = true }
+    }
+
+    /// Removes `directory` once the downloader is released, as the export over it is then.
+    func removeAtEnd(_ directory: URL) {
+        state.withLock { $0.directories.append(directory) }
+    }
+
+    deinit {
+        for directory in state.withLock({ $0.directories }) {
+            try? FileManager.default.removeItem(at: directory)
+        }
     }
 
     func download(
@@ -68,6 +83,7 @@ final class FakeDownloader: Downloading, Sendable {
             status: script.status, contentType: script.contentType, finalUrl: request.url())
         try check(head, nil)
         script.progress.forEach(progress)
+        state.withLock { $0.reported += script.progress.count }
         while script.waits, !state.withLock({ $0.released }) {
             if Task.isCancelled {
                 state.withLock { $0.cancelled += 1 }
@@ -92,15 +108,18 @@ final class FakeDownloader: Downloading, Sendable {
 private let front = Camera(id: "cam1", name: "Front", provisioned: false, hasAudio: true)
 
 /// An export of `camera` at the origin of the tests, over `downloader`, which keeps its file
-/// in a separate directory under the temporary directory.
+/// in a separate directory under the temporary directory. The directory is removed once the
+/// export and `downloader` are released.
 @MainActor func sampleExport(
     of camera: Camera, over downloader: FakeDownloader = FakeDownloader()
 ) throws -> Export {
-    Export(
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("iris-export-tests-\(UUID().uuidString)")
+    downloader.removeAtEnd(directory)
+    return Export(
         camera: camera, origin: try ApiOrigin.parse(text: "https://nvr.example:8443"),
         bearer: try #require(Bearer("sentinel-token")), downloader: downloader,
-        directory: FileManager.default.temporaryDirectory
-            .appendingPathComponent("iris-export-tests-\(UUID().uuidString)"))
+        directory: directory)
 }
 
 /// An export over a downloader that a test scripts, with a directory that is removed at the
@@ -158,6 +177,21 @@ private final class Fixture {
 /// The name of the export of the main stream of `cam1` from 10 s.
 private let name = "cam1-main-19700101T000010Z.mp4"
 
+@MainActor @Test func theDirectoryOfASampleExportIsRemovedOnceTheExportIsReleased() async throws {
+    var export: Export? = try sampleExport(of: front)
+    export?.start(try TimeWindow(fromUs: 10_000_000, toUs: 14_000_000))
+    await export?.settled()
+    guard case .done(let file) = export?.phase else {
+        Issue.record("the export showed \(String(describing: export?.phase))")
+        return
+    }
+    let directory = file.deletingLastPathComponent().deletingLastPathComponent()
+    #expect(FileManager.default.fileExists(atPath: file.path))
+    #expect(directory.lastPathComponent.hasPrefix("iris-export-tests-"))
+    export = nil
+    #expect(!FileManager.default.fileExists(atPath: directory.path))
+}
+
 @MainActor @Test func anExportIsIdleUntilItIsStarted() throws {
     #expect(try Fixture().export.phase == .idle)
 }
@@ -201,9 +235,37 @@ private let name = "cam1-main-19700101T000010Z.mp4"
 @MainActor @Test func anExportThatRunsShowsTheBytesWritten() async throws {
     let fixture = try Fixture()
     fixture.downloader.script.waits = true
-    fixture.downloader.script.progress = [5, 70_000]
+    fixture.downloader.script.progress = [5, 70_000, 3_000_000]
     fixture.export.start(try fixture.window())
-    #expect(await fixture.shows(.running(bytes: 70_000)))
+    #expect(await fixture.shows(.running(bytes: 3_000_000)))
+    fixture.downloader.release()
+    await fixture.export.settled()
+}
+
+/// The words of an export that runs count whole mebibytes, so a count below the next one
+/// changes nothing that a view shows.
+@MainActor @Test func aCountOfBytesThatLeavesTheWordsOfAnExportAsTheyAreIsNotShown() async throws {
+    let fixture = try Fixture()
+    fixture.downloader.script.waits = true
+    fixture.downloader.script.progress = [5, 70_000, 1_048_575]
+    fixture.export.start(try fixture.window())
+    for _ in 0..<200 where fixture.downloader.reported < 3 {
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(fixture.downloader.reported == 3)
+    // The export takes each count in a task of the main actor, which runs while this waits.
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(fixture.export.phase == .running(bytes: 0))
+    fixture.downloader.release()
+    await fixture.export.settled()
+}
+
+@MainActor @Test func theFirstCountOfBytesInAMebibyteIsShown() async throws {
+    let fixture = try Fixture()
+    fixture.downloader.script.waits = true
+    fixture.downloader.script.progress = [1_048_576]
+    fixture.export.start(try fixture.window())
+    #expect(await fixture.shows(.running(bytes: 1_048_576)))
     fixture.downloader.release()
     await fixture.export.settled()
 }
@@ -374,6 +436,11 @@ private let name = "cam1-main-19700101T000010Z.mp4"
     await late.value
     #expect(fixture.export.phase == .done(fixture.kept(3)))
     #expect(try Data(contentsOf: fixture.kept(3)) == ExportFixture.whole)
+    // The transfer that was cancelled ends in a task that nothing here waits for, and its
+    // file lies beside the other until it ends: the wait is for that end, a second at most.
+    for _ in 0..<200 where fixture.files != [name] {
+        try? await Task.sleep(for: .milliseconds(5))
+    }
     #expect(fixture.files == [name])
 }
 

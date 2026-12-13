@@ -162,9 +162,10 @@ apple-ffi:
     cargo run --quiet --locked -p iris-tools -- apple ffi
 
 # On a Mac: the binding packaged as `apple-ffi` does, the format of the hand-written Swift,
-# the tests of the Swift package on macOS, and the app built for macOS, the iOS simulator, and
-# iOS, signed with the team of apple/Signing.local.xcconfig. Run after any change to apple/
-# or crates/iris-ffi; `just check` leaves these out.
+# the tests of the Swift package on macOS and then in an iPhone simulator that the tool picks,
+# and the app built for macOS, the iOS simulator, and iOS, signed with the team of
+# apple/Signing.local.xcconfig. Run after any change to apple/ or crates/iris-ffi; `just
+# check` leaves these out.
 # Check the Apple viewer.
 apple-check:
     cargo run --quiet --locked -p iris-tools -- apple check

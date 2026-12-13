@@ -75,6 +75,7 @@ fn waivable(rule: Rule) -> bool {
             | Rule::UnknownName
             | Rule::MissingExample
             | Rule::UnassertedErrorText
+            | Rule::PreferenceSuite
     )
 }
 
@@ -221,6 +222,21 @@ mod tests {
             "a breach",
         )];
         let waived = config(1, "unasserted-error-text", "written before the rule").settle(&found);
+        assert_eq!(waived, []);
+    }
+
+    #[test]
+    fn the_rule_of_one_name_in_a_test_target_takes_no_waiver() {
+        let found = [Finding::new(Rule::DuplicateTestName, "a.md", 1, "a breach")];
+        let kept = config(1, "duplicate-test-name", "two tests of two suites").settle(&found);
+        let rules: Vec<Rule> = kept.iter().map(|finding| finding.rule).collect();
+        assert_eq!(rules, [Rule::DuplicateTestName, Rule::Leftover]);
+    }
+
+    #[test]
+    fn a_rule_of_preference_suites_takes_a_waiver() {
+        let found = [Finding::new(Rule::PreferenceSuite, "a.md", 1, "a breach")];
+        let waived = config(1, "preference-suite", "a suite the app shares").settle(&found);
         assert_eq!(waived, []);
     }
 }

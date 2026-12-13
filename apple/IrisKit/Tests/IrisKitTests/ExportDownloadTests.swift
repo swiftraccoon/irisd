@@ -84,6 +84,8 @@ private struct Setup {
     var passes: Bool?
     /// Cancels the download this long after it starts.
     var cancelAfter: Duration?
+    /// Whether the task that awaits the download is cancelled before it calls the download.
+    var cancelledFirst = false
     /// What is in the file before the download.
     var existing: Data?
     /// Whether the directory of the file exists.
@@ -121,7 +123,11 @@ private func download(_ reply: Reply, _ setup: Setup = Setup()) async throws -> 
     })
     let passes = setup.passes
     let whole = setup.whole
+    let cancelledFirst = setup.cancelledFirst
     let running = Task {
+        if cancelledFirst {
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
         try await downloader.download(
             request, bearer: bearer, to: file,
             check: { head, body in
@@ -378,6 +384,58 @@ private let whole = Reply.stream(
     let outcome = try await download(.silence, Setup(cancelAfter: .milliseconds(300)))
     #expect((outcome.error as? URLError)?.code == .cancelled)
     #expect(outcome.notes.heads.isEmpty && outcome.spent < .seconds(2))
+}
+
+@Test func aDownloadCancelledBeforeItStartsEndsAsCancelled() async throws {
+    let outcome = try await download(whole, Setup(cancelledFirst: true))
+    #expect((outcome.error as? URLError)?.code == .cancelled)
+    #expect(outcome.file == nil)
+}
+
+@Test func aDownloadCancelledBeforeItStartsAsksNothing() async throws {
+    let outcome = try await download(whole, Setup(cancelledFirst: true))
+    #expect(outcome.heads.isEmpty && outcome.notes.heads.isEmpty)
+}
+
+@Test func aDownloadCancelledBeforeItStartsBeginsNoActivity() async throws {
+    let notes = try await download(whole, Setup(cancelledFirst: true)).notes
+    #expect(notes.begun == 0 && notes.ended == 0)
+}
+
+/// A cancel that ends the session of a download ends its task at once, though nothing has
+/// started the task and nothing waits for it yet.
+@Test func aTransferThatEndedBeforeItsEndIsAwaitedGivesThatEnd() async throws {
+    let origin = try ApiOrigin.parse(text: "https://nvr.example:8443")
+    let request = try origin.export(
+        camera: "cam1", kind: .main, window: TimeWindow(fromUs: 0, toUs: 60_000_000))
+    let file = FileManager.default.temporaryDirectory
+        .appendingPathComponent("iris-download-tests-\(UUID().uuidString).mp4")
+    let run = DownloadRun(
+        request: request, file: file, check: { _, _ in }, whole: { _ in }, progress: { _ in })
+    let session = URLSession(
+        configuration: sessionConfiguration(), delegate: run, delegateQueue: nil)
+    let task = session.dataTask(
+        with: try urlRequest(for: request, bearer: #require(Bearer("sentinel-token"))))
+    session.invalidateAndCancel()
+    // The end of the task reaches the delegate on the queue of the session.
+    for _ in 0..<250 where task.state != .completed {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    let ended = Mutex<URLError.Code??>(nil)
+    Task {
+        do {
+            try await run.end(of: task)
+            ended.withLock { $0 = .some(nil) }
+        } catch {
+            ended.withLock { $0 = .some((error as? URLError)?.code) }
+        }
+    }
+    for _ in 0..<250 where ended.withLock({ $0 }) == nil {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(ended.withLock { $0 } == .some(.cancelled))
+    #expect(!FileManager.default.fileExists(atPath: file.path))
 }
 
 @Test func progressCountsTheBytesWritten() async throws {

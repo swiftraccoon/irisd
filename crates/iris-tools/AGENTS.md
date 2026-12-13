@@ -81,11 +81,17 @@ over them.
   against, and the module tree of each crate that `missing-example` and
   `unasserted-error-text` read.
 - `apple ffi` removes nothing but `apple/IrisKit/Generated/` and the directory `package` in
-  its target directory, and only after every library is built. It sets the deployment targets
-  and the target directory on each child and not on itself. Each decision is a function with
-  a test for each behaviour, and `tests/apple.rs` runs each step as a process with one script
-  in place of cargo, `lipo`, `xcodebuild`, and `swift`. A build step of the Apple viewer is a
-  subcommand here and a `just` recipe of one line, never a shell script in the tree.
+  its target directory. It empties `package` only after every library is built. It packages
+  under `package/generated`, and replaces `Generated` only once the whole package is assembled
+  there and differs from it in a byte, a missing file, or a file beyond it. A package that is
+  the same is left untouched, its modification times too: the builds that follow compile
+  again whatever is written there, so a run that changes nothing writes nothing there. The
+  last line of the step says which it did. It lists the graph of the binding for every target
+  it builds for, never for one of them. It sets the deployment targets and the target
+  directory on each child and not on itself. Each decision is a function with a test for each
+  behaviour, and `tests/apple.rs` runs each step as a process with one script in place of
+  cargo, `lipo`, `xcodebuild`, and `swift`. A build step of the Apple viewer is a subcommand
+  here and a `just` recipe of one line, never a shell script in the tree.
 - `apple signing` prints neither the team nor the bundle identifier, in a message or in an
   error, and passes on no output of a child that holds a certificate's subject. It never
   writes over a signing file that is there. Its tests use the team `SENTINEL10` and assert
@@ -99,14 +105,29 @@ over them.
   `sentinel-token` and an origin of a documentation range, and assert that no captured text
   holds either.
 - A step that compiles Swift runs its command through `finish_without_warnings` of
-  `src/apple.rs`: the tests of the package, each build of the app, and the live check. A line
-  that holds `warning:` fails the step. A clean build prints none, and a warning of the
+  `src/apple/child.rs`: the tests of the package, each build of the app, and the live check. A
+  line that holds `warning:` fails the step. A clean build prints none, and a warning of the
   compiler is a fault of the Swift tree that neither `swift test` nor `xcodebuild` fails on.
+  The relay of such a command reads its output to the end. When a line can be passed on no
+  further, it drops the rest and still reads it for a warning, so the command is not stopped
+  half way. A relay that panicked fails the step: its stream was not read.
+  The tests in a simulator are the one exception: their output goes to a log, where a tool
+  of the build writes the word whatever the tree holds. There the step fails on `warning:`
+  after a place in a source file, a line and a column, as the compiler writes one.
+- The tests in a simulator (`src/apple/simulator.rs`) never pass on the exit status of
+  `xcodebuild` alone. A run also fails on either line that a lost test process leaves in the
+  log. It fails unless the summary of its result bundle says `Passed`, with no failed test
+  and at least one test. The step boots, shuts down, and erases no simulator. It removes nothing
+  but the result bundle of an earlier run, `target/apple-simulator/tests.xcresult`. No
+  message of the step holds the identifier of a simulator, which goes into the destination of
+  the run and so takes letters, digits, and hyphens alone. The choice of the simulator and
+  the faults of a run are pure functions, each with a test for each behaviour.
 - The handoff of `src/apple/handoff.rs` is the one place the `apple` steps read a bearer. The
   type that holds it has no `Debug`. The bearer goes into a file of mode 0600 and nowhere else: no
   argument, no message, no error. A step removes the copy it made for `devicectl`, whether
-  the copy to the phone was made or not. The file reaches its name by a move, never by a
-  write in place: the Mac app reads it the moment it appears.
+  the copy to the phone was made or not. `apple mac` removes the handoff it wrote when the app
+  cannot be opened, since no app is there to read and remove it. The file reaches its name by
+  a move, never by a write in place: the Mac app reads it the moment it appears.
 - `doc` removes nothing but the output directory, `doc` in the target directory that
   `cargo metadata` names, and it reads the target directory, the build directory, and the
   libraries from that one `cargo metadata` document. It empties the output directory after the
@@ -153,10 +174,17 @@ over them.
   `tests/doc.rs` runs the subcommand as a process, with a script in place of cargo.
 - `apple.rs` and `apple/` — the `apple` subcommand and one module for each build step of the
   Apple viewer. `ffi.rs` packages the binding. `check.rs` lints and tests the Swift and builds
-  the signed app. `signing.rs` writes the signing settings. `device.rs` installs the app on
+  the signed app. `simulator.rs` runs the tests of the package in an iOS simulator, as a
+  part of the check. `signing.rs` writes the signing settings. `device.rs` installs the app on
   an iPhone. `live.rs` runs the check against a daemon. `mac.rs` opens the Mac app.
-  `handoff.rs` writes the file that hands a daemon to the app. `apple.rs` holds the commands
-  that write the Xcode project and build the app.
+  `handoff.rs` writes the file that hands a daemon to the app. `apple.rs` declares the modules
+  and holds no code. `command.rs` holds the arguments, the steps with their help, and `run`.
+  What more than one step needs has one definition, in a leaf module. `child.rs` holds the
+  commands that write the Xcode project, build the app, and test the package, and the two ways
+  a step runs a command to its end. `files.rs` holds the removal that passes over what is
+  absent, the file made for its owner alone, and the comparison of two trees. The path of the
+  signing file and the advice to write it are in `signing.rs`, and the form of an identifier
+  is in `device.rs`.
   `tests/apple.rs` runs each step as a process.
 - `secret.rs` — `Password` and the `--password-env` value parser the camera tools share.
 - `standards.rs` and `standards/` — the checks of `STANDARDS.md` §1: `command.rs` (the three
@@ -165,7 +193,8 @@ over them.
   `names.rs`, `examples.rs`, `error_texts.rs`, and `commits.rs` (one family of rules each),
   `modules.rs`
   (the items and the module tree of a crate, which the rules that read a whole crate share),
-  and `text.rs` (scanning without a pattern library).
+  and `text.rs` (scanning without a pattern library). One rule of `swift.rs` reads the Swift
+  files of a test target together, and `command.rs` runs it once over the tree.
 
 ## Testing
 

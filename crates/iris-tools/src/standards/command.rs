@@ -235,6 +235,8 @@ fn tree(root: &Path) -> anyhow::Result<Vec<Finding>> {
     for (path, text) in texts() {
         findings.extend(file_findings(path, text, &repo, &site));
     }
+    let own = texts().filter(|(path, _)| !VENDORED.iter().any(|tree| path.starts_with(tree)));
+    findings.extend(swift::duplicate_tests(own));
     for entry in git(root, &["ls-files", "-s", "-z"])?.split('\0') {
         let Some((mode, path)) = entry
             .split_once('\t')
@@ -552,6 +554,45 @@ mod tests {
             .map(|finding| (finding.path, finding.line, finding.rule))
             .collect();
         assert_eq!(found, [("apple/b.swift".to_owned(), 2, Rule::UnknownName)]);
+    }
+
+    #[test]
+    fn a_swift_file_of_the_tree_is_checked_for_the_preference_suite_it_names() {
+        let dir = repository();
+        let root = dir.path();
+        fs::create_dir_all(root.join("apple")).unwrap();
+        let fixed = "let a = UserDefaults(suiteName: \"irisd-test\")\n";
+        fs::write(root.join("apple/a.swift"), fixed).unwrap();
+        let named = "let a = 1\nlet b = UserDefaults(suiteName: \"irisd-test-\\(a)\")\n";
+        fs::write(root.join("apple/b.swift"), named).unwrap();
+        let found: Vec<(String, usize, Rule)> = tree(root)
+            .unwrap()
+            .into_iter()
+            .map(|finding| (finding.path, finding.line, finding.rule))
+            .collect();
+        let swift = "apple/b.swift".to_owned();
+        assert_eq!(found, [(swift, 2, Rule::PreferenceSuite)]);
+    }
+
+    #[test]
+    fn the_swift_tests_of_a_target_of_the_tree_are_checked_for_one_name() {
+        let dir = repository();
+        let root = dir.path();
+        let kit = root.join("apple/Kit/Tests/KitTests");
+        let binding = root.join("apple/Kit/Tests/BindingTests");
+        fs::create_dir_all(&kit).unwrap();
+        fs::create_dir_all(&binding).unwrap();
+        let test = "@Test func itWaits() {}\n";
+        fs::write(kit.join("A.swift"), test).unwrap();
+        fs::write(kit.join("B.swift"), format!("import Testing\n\n{test}")).unwrap();
+        fs::write(binding.join("A.swift"), test).unwrap();
+        let found: Vec<(String, usize, Rule)> = tree(root)
+            .unwrap()
+            .into_iter()
+            .map(|finding| (finding.path, finding.line, finding.rule))
+            .collect();
+        let second = "apple/Kit/Tests/KitTests/B.swift".to_owned();
+        assert_eq!(found, [(second, 3, Rule::DuplicateTestName)]);
     }
 
     #[test]

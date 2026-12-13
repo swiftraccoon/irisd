@@ -14,7 +14,8 @@ public final class Export {
     public enum Phase: Equatable, Sendable {
         /// No export runs, and none is kept.
         case idle
-        /// An export is downloaded: so many bytes are written.
+        /// An export is downloaded: so many bytes were written when the words of the phase
+        /// last changed. A count that leaves the words as they are is not shown.
         case running(bytes: Int64)
         /// The export is whole, in this file.
         case done(URL)
@@ -88,7 +89,12 @@ public final class Export {
             of: Int64.self, bufferingPolicy: .bufferingNewest(1))
         let shown = Task {
             for await bytes in counts where mine == attempt {
-                phase = .running(bytes: bytes)
+                // The transfer reports far more counts than its words have values, and
+                // each change of the phase has the views that read it drawn again.
+                let next = Phase.running(bytes: bytes)
+                if next.caption != phase.caption {
+                    phase = next
+                }
             }
         }
         let origin = origin

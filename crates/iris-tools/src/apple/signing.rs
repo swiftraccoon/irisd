@@ -9,18 +9,25 @@
 //! and draws a bundle identifier that names no one. It prints neither, and
 //! it passes on no output of a child that holds a certificate's subject.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::Context as _;
 
-use super::SIGNING;
+use super::files;
 
 /// The step's name in its messages.
 const STEP: &str = "apple-signing";
+
+/// The signing file of the app, from the root of the workspace. Git ignores
+/// it, and this step writes it.
+pub(super) const SIGNING: &str = "apple/Signing.local.xcconfig";
+
+/// What a step that needs the signing file says when the file is absent:
+/// how to write it.
+pub(super) const ABSENT: &str = "run just apple-signing first (apple/README.md)";
 
 /// The first line of a certificate in a PEM bundle.
 const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
@@ -115,12 +122,8 @@ fn write(
             teams.len()
         );
     };
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .with_context(|| format!("{STEP}: creating {SIGNING}"))?;
+    let mut file =
+        files::create_private(&path).with_context(|| format!("{STEP}: creating {SIGNING}"))?;
     file.write_all(settings(team, suffix).as_bytes())
         .with_context(|| format!("{STEP}: writing {SIGNING}"))?;
     writeln!(out, "{STEP}: wrote {SIGNING}")?;
@@ -176,7 +179,7 @@ pub(super) fn text(step: &str, root: &Path) -> anyhow::Result<String> {
     match fs::read_to_string(root.join(SIGNING)) {
         Ok(signing) => Ok(signing),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            anyhow::bail!("{step}: run just apple-signing first (apple/README.md)")
+            anyhow::bail!("{step}: {ABSENT}")
         }
         Err(error) => Err(error).with_context(|| format!("{step}: reading {SIGNING}")),
     }

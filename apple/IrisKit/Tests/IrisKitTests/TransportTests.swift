@@ -164,6 +164,17 @@ private func exchange(_ reply: Reply, times: Int = 1) async throws -> Exchange {
     #expect(try await exchange(reply).received.body?.count == valueLimit)
 }
 
+@Test func aBodyThatArrivesInPiecesIsHeldWholeInTheirOrder() async throws {
+    let pieces = (1...6).map { Data(repeating: UInt8($0), count: 170_000) }
+    let reply = Reply.chunked(status: 200, chunks: pieces)
+    #expect(try await exchange(reply).received.body == pieces.reduce(Data(), +))
+}
+
+@Test func aBodyThatALaterPieceCarriesPastTheLimitIsNotHeld() async throws {
+    let reply = Reply.chunked(status: 200, chunks: [Data(count: valueLimit), Data(count: 1)])
+    #expect(try await exchange(reply).received.body == nil)
+}
+
 @Test func theMessageOfARefusalIsHeld() async throws {
     let message = Data(#"{"error":"provisioning is disabled"}"#.utf8)
     let received = try await exchange(.answer(status: 403, body: message)).received
@@ -288,6 +299,80 @@ private func exchange(_ reply: Reply, times: Int = 1) async throws -> Exchange {
 
 @Test func aHeaderThatIsAbsentIsNoText() {
     #expect(headerText(nil) == nil)
+}
+
+@Test func aSessionOfTheViewerKeepsNoCookie() {
+    let configuration = sessionConfiguration()
+    #expect(configuration.httpCookieStorage == nil && !configuration.httpShouldSetCookies)
+}
+
+@Test func aSessionOfTheViewerKeepsNoCache() {
+    let configuration = sessionConfiguration()
+    #expect(configuration.urlCache == nil)
+    #expect(configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
+}
+
+@Test func aSessionOfTheViewerDoesNotWaitForConnectivity() {
+    #expect(!sessionConfiguration().waitsForConnectivity)
+}
+
+@Test func aRequestIsAuthorizedWithTheBearerInAuthorization() throws {
+    var request = URLRequest(url: try #require(URL(string: "https://nvr.example:8443/")))
+    request.authorize(with: try #require(Bearer("sentinel-token")))
+    #expect(request.allHTTPHeaderFields == ["Authorization": "Bearer sentinel-token"])
+}
+
+/// What the head of an answer to the request of the camera list says, an answer with
+/// `status` and the header fields `fields`.
+private func cameraListAnswered(_ status: Int, _ fields: [String: String]) throws -> Answered {
+    let request = try ApiOrigin.parse(text: "https://nvr.example:8443").cameras()
+    let url = try #require(URL(string: request.url()))
+    let response = try #require(
+        HTTPURLResponse(
+            url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: fields))
+    return try answered(response, to: request)
+}
+
+@Test func theHeadOfAnAnswerSaysItsStatusWithItsContentType() throws {
+    let said = try cameraListAnswered(200, ["Content-Type": "application/json"])
+    #expect(said.head.status == 200 && said.head.contentType == "application/json")
+}
+
+@Test func theHeadOfAnAnswerHasTheUrlOfItsRequestAsFinal() throws {
+    let said = try cameraListAnswered(200, ["Content-Type": "application/json"])
+    #expect(said.head.finalUrl == "https://nvr.example:8443/api/cameras")
+}
+
+@Test func theHeadOfAValueSaysTheLimitOfItsBody() throws {
+    let said = try cameraListAnswered(200, ["Content-Type": "application/json"])
+    #expect(said.limit == Limit(max: UInt64(valueLimit), required: true))
+}
+
+@Test func theHeadOfARefusalSaysTheLimitOfItsMessage() throws {
+    let said = try cameraListAnswered(403, ["Content-Type": "application/json"])
+    #expect(said.limit == Limit(max: UInt64(messageLimit), required: false))
+}
+
+@Test func theHeadOfAnAnswerSaysTheLengthItDeclares() throws {
+    #expect(try cameraListAnswered(200, ["Content-Length": "67"]).declared == 67)
+    #expect(try cameraListAnswered(200, [:]).declared < 0)
+}
+
+@Test func theHeadOfAnAnswerSaysWhetherItIsCoded() throws {
+    #expect(try cameraListAnswered(200, ["Content-Encoding": "gzip"]).coded)
+    #expect(try !cameraListAnswered(200, ["Content-Encoding": " Identity "]).coded)
+}
+
+@Test func aResponseThatIsNoAnswerOfHttpIsABadResponse() throws {
+    let request = try ApiOrigin.parse(text: "https://nvr.example:8443").cameras()
+    let response = URLResponse(
+        url: try #require(URL(string: request.url())), mimeType: nil,
+        expectedContentLength: 0, textEncodingName: nil)
+    #expect {
+        try answered(response, to: request)
+    } throws: { error in
+        (error as? URLError)?.code == .badServerResponse
+    }
 }
 
 /// What a fixture received of the request that keeps the event 7 until `until`.

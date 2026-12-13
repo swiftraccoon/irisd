@@ -84,11 +84,17 @@ pub enum Rule {
     MissingExample,
     /// A test of its crate asserts each error text (`STANDARDS.md` §8).
     UnassertedErrorText,
+    /// Swift names a preference suite by one fixed literal alone
+    /// (`STANDARDS.md` §1).
+    PreferenceSuite,
+    /// No two tests of one Swift test target have one name, whatever their
+    /// parameters (`STANDARDS.md` §1).
+    DuplicateTestName,
 }
 
 impl Rule {
     /// Every rule, in the order a report lists them.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 39] = [
         Self::ProseWidth,
         Self::Timeless,
         Self::Narration,
@@ -126,6 +132,8 @@ impl Rule {
         Self::UnknownName,
         Self::MissingExample,
         Self::UnassertedErrorText,
+        Self::PreferenceSuite,
+        Self::DuplicateTestName,
     ];
 
     /// The rule's name in reports and in `standards.toml`.
@@ -168,6 +176,8 @@ impl Rule {
             Self::UnknownName => "unknown-name",
             Self::MissingExample => "missing-example",
             Self::UnassertedErrorText => "unasserted-error-text",
+            Self::PreferenceSuite => "preference-suite",
+            Self::DuplicateTestName => "duplicate-test-name",
         }
     }
 

@@ -1,5 +1,11 @@
-//! Camera provisioning, as Swift asks for it: the cameras a discovery probe
-//! finds. The example of [`ApiOrigin::discover`] checks an answer.
+//! Camera provisioning, as Swift asks for it. The module gives the request
+//! of the cameras a discovery probe finds and the lookup of the stream URLs
+//! of one camera. It gives the request that adds a camera and the request
+//! that removes one. Each comes with the check of its answer. The module
+//! holds the two forms as records without what may be a secret, the label of
+//! a discovered camera, and the port that follows a scheme. The example of
+//! [`ApiOrigin::discover`] checks the answer of a probe, and the example of
+//! [`ApiOrigin::add_camera`] adds a camera.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -116,7 +122,7 @@ pub enum DeviceScheme {
 /// secret: the typed stream URL and the password are arguments of
 /// [`ApiOrigin::stream_urls`], since a generated Swift struct prints every
 /// field. The example of [`ApiOrigin::stream_urls`] fills one.
-#[derive(Clone, Debug, PartialEq, Eq, Record)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Record)]
 pub struct LookupFields {
     /// The camera picked among those discovered.
     pub device: Option<DiscoveredDevice>,
@@ -133,7 +139,7 @@ pub struct LookupFields {
 /// The form that adds a camera, without what may be a secret: the two stream
 /// URLs and the password are arguments of [`ApiOrigin::add_camera`]. The
 /// example of [`ApiOrigin::add_camera`] fills one.
-#[derive(Clone, Debug, PartialEq, Eq, Record)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Record)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each flag is one independent check box of the form"
@@ -597,358 +603,352 @@ mod tests {
             "{refused:?}"
         );
     }
-}
 
-#[cfg(test)]
-mod adding {
-    use super::*;
+    /// The tests of the stream lookup, of adding a camera, and of removing one.
+    mod adding {
+        use super::*;
 
-    /// A password no test output may hold.
-    const PASSWORD: &str = "a-sentinel-password";
+        /// A password no test output may hold.
+        const PASSWORD: &str = "a-sentinel-password";
 
-    /// The origin of these tests.
-    fn origin() -> Arc<ApiOrigin> {
-        ApiOrigin::parse("https://nvr.example:8443").expect("an origin")
-    }
-
-    /// The head of an answer with `status` from `url`.
-    fn head(status: u16, url: &str) -> AnswerHead {
-        AnswerHead {
-            status,
-            content_type: Some("application/json".to_owned()),
-            final_url: url.to_owned(),
+        /// The head of an answer with `status` from `url`.
+        fn head(status: u16, url: &str) -> AnswerHead {
+            AnswerHead {
+                status,
+                content_type: Some("application/json".to_owned()),
+                final_url: url.to_owned(),
+            }
         }
-    }
 
-    /// The URLs that the lookup and the add of a camera are asked at.
-    const STREAMS: &str = "https://nvr.example:8443/api/onvif/streams";
-    const CAMERAS: &str = "https://nvr.example:8443/api/cameras";
+        /// The URLs that the lookup and the add of a camera are asked at.
+        const STREAMS: &str = "https://nvr.example:8443/api/onvif/streams";
+        const CAMERAS: &str = "https://nvr.example:8443/api/cameras";
 
-    /// The text of the refusal of `result`.
-    fn refusal<T>(result: Result<T, ClientError>) -> Option<String> {
-        result.err().map(|refusal| refusal.to_string())
-    }
-
-    /// The body of `request` as JSON.
-    fn sent(request: &HttpRequest) -> serde_json::Value {
-        serde_json::from_slice(&request.body().expect("a body")).expect("JSON")
-    }
-
-    fn lookup() -> LookupFields {
-        LookupFields {
-            device: None,
-            port: 80,
-            https: false,
-            tls_verify: true,
-            username: " viewer ".to_owned(),
+        /// The body of `request` as JSON.
+        fn sent(request: &HttpRequest) -> serde_json::Value {
+            serde_json::from_slice(&request.body().expect("a body")).expect("JSON")
         }
-    }
 
-    fn fields() -> CameraFields {
-        CameraFields {
-            id: " cam8 ".to_owned(),
-            name: "Garage".to_owned(),
-            username: "viewer".to_owned(),
-            record_main: true,
-            record_sub: true,
-            dahua_cgi: true,
-            onvif_pull_point: false,
+        fn lookup() -> LookupFields {
+            LookupFields {
+                device: None,
+                port: 80,
+                https: false,
+                tls_verify: true,
+                username: " viewer ".to_owned(),
+            }
         }
-    }
 
-    /// The request that adds the camera of [`fields`] at `main` and `sub`.
-    fn adding(main: &str, sub: &str) -> Result<Arc<HttpRequest>, ClientError> {
-        origin().add_camera(
-            fields(),
-            main.to_owned(),
-            sub.to_owned(),
-            PASSWORD.to_owned(),
-        )
-    }
+        fn fields() -> CameraFields {
+            CameraFields {
+                id: " cam8 ".to_owned(),
+                name: "Garage".to_owned(),
+                username: "viewer".to_owned(),
+                record_main: true,
+                record_sub: true,
+                dahua_cgi: true,
+                onvif_pull_point: false,
+            }
+        }
 
-    #[test]
-    fn a_lookup_is_a_post_at_the_streams_route() {
-        let request = origin()
-            .stream_urls(
-                lookup(),
-                "rtsp://192.0.2.9/live".to_owned(),
+        /// The request that adds the camera of [`fields`] at `main` and `sub`.
+        fn adding(main: &str, sub: &str) -> Result<Arc<HttpRequest>, ClientError> {
+            origin().add_camera(
+                fields(),
+                main.to_owned(),
+                sub.to_owned(),
                 PASSWORD.to_owned(),
             )
-            .expect("a request");
-        assert_eq!(
-            (request.method().as_str(), request.url().as_str()),
-            ("POST", STREAMS)
-        );
-    }
+        }
 
-    #[test]
-    fn a_lookup_asks_the_host_of_the_typed_url_with_the_form() {
-        let request = origin()
-            .stream_urls(
-                lookup(),
-                "rtsp://192.0.2.9/live".to_owned(),
-                PASSWORD.to_owned(),
-            )
-            .expect("a request");
-        let body = sent(&request);
-        assert_eq!(
-            (
-                &body["host"],
-                &body["http_port"],
-                &body["https"],
-                &body["tls_verify"]
-            ),
-            (&"192.0.2.9".into(), &80.into(), &false.into(), &true.into())
-        );
-        assert_eq!(
-            (&body["username"], &body["password"]),
-            (&"viewer".into(), &PASSWORD.into())
-        );
-    }
+        #[test]
+        fn a_lookup_is_a_post_at_the_streams_route() {
+            let request = origin()
+                .stream_urls(
+                    lookup(),
+                    "rtsp://192.0.2.9/live".to_owned(),
+                    PASSWORD.to_owned(),
+                )
+                .expect("a request");
+            assert_eq!(
+                (request.method().as_str(), request.url().as_str()),
+                ("POST", STREAMS)
+            );
+        }
 
-    #[test]
-    fn a_lookup_asks_the_picked_camera() {
-        let picked = DiscoveredDevice {
-            endpoint: "urn:uuid:1".to_owned(),
-            host: "192.0.2.5".to_owned(),
-            port: 80,
-            https: false,
-            name: None,
-            hardware: None,
-            location: None,
-        };
-        let fields = LookupFields {
-            device: Some(picked),
-            ..lookup()
-        };
-        let request = origin()
-            .stream_urls(fields, String::new(), PASSWORD.to_owned())
-            .expect("a request");
-        assert_eq!(sent(&request)["host"], "192.0.2.5");
-    }
+        #[test]
+        fn a_lookup_asks_the_host_of_the_typed_url_with_the_form() {
+            let request = origin()
+                .stream_urls(
+                    lookup(),
+                    "rtsp://192.0.2.9/live".to_owned(),
+                    PASSWORD.to_owned(),
+                )
+                .expect("a request");
+            let body = sent(&request);
+            assert_eq!(
+                (
+                    &body["host"],
+                    &body["http_port"],
+                    &body["https"],
+                    &body["tls_verify"]
+                ),
+                (&"192.0.2.9".into(), &80.into(), &false.into(), &true.into())
+            );
+            assert_eq!(
+                (&body["username"], &body["password"]),
+                (&"viewer".into(), &PASSWORD.into())
+            );
+        }
 
-    #[test]
-    fn a_lookup_without_a_camera_names_the_problem_of_the_form() {
-        let refused = origin().stream_urls(lookup(), String::new(), PASSWORD.to_owned());
-        assert!(
-            matches!(refused, Err(ClientError::Form { .. })),
-            "{refused:?}"
-        );
-        assert_eq!(
-            refusal(refused).as_deref(),
-            Some("pick a discovered camera or type the camera's RTSP URL first")
-        );
-    }
+        #[test]
+        fn a_lookup_asks_the_picked_camera() {
+            let picked = DiscoveredDevice {
+                endpoint: "urn:uuid:1".to_owned(),
+                host: "192.0.2.5".to_owned(),
+                port: 80,
+                https: false,
+                name: None,
+                hardware: None,
+                location: None,
+            };
+            let fields = LookupFields {
+                device: Some(picked),
+                ..lookup()
+            };
+            let request = origin()
+                .stream_urls(fields, String::new(), PASSWORD.to_owned())
+                .expect("a request");
+            assert_eq!(sent(&request)["host"], "192.0.2.5");
+        }
 
-    #[test]
-    fn the_request_of_a_lookup_shows_no_password() {
-        let request = origin()
-            .stream_urls(
-                lookup(),
-                "rtsp://192.0.2.9/live".to_owned(),
-                PASSWORD.to_owned(),
-            )
-            .expect("a request");
-        assert!(!format!("{request:?}").contains(PASSWORD), "{request:?}");
-    }
+        #[test]
+        fn a_lookup_without_a_camera_names_the_problem_of_the_form() {
+            let refused = origin().stream_urls(lookup(), String::new(), PASSWORD.to_owned());
+            assert!(
+                matches!(refused, Err(ClientError::Form { .. })),
+                "{refused:?}"
+            );
+            assert_eq!(
+                refusal(refused).as_deref(),
+                Some("pick a discovered camera or type the camera's RTSP URL first")
+            );
+        }
 
-    #[test]
-    fn the_profiles_of_an_answer_fill_the_main_url_then_the_sub_url() {
-        let body = br#"[{"token":"p1","name":"main","url":"rtsp://192.0.2.9/1"},
-                        {"token":"p2","name":"sub","url":"rtsp://192.0.2.9/2"},
-                        {"token":"p3","name":"third","url":"rtsp://192.0.2.9/3"}]"#;
-        let profiles = origin()
-            .check_stream_urls(&head(200, STREAMS), Some(body.to_vec()))
-            .expect("profiles");
-        assert_eq!(profiles.names(), ["main", "sub", "third"]);
-        assert_eq!(profiles.main_url().as_deref(), Some("rtsp://192.0.2.9/1"));
-        assert_eq!(profiles.sub_url().as_deref(), Some("rtsp://192.0.2.9/2"));
-    }
+        #[test]
+        fn the_request_of_a_lookup_shows_no_password() {
+            let request = origin()
+                .stream_urls(
+                    lookup(),
+                    "rtsp://192.0.2.9/live".to_owned(),
+                    PASSWORD.to_owned(),
+                )
+                .expect("a request");
+            assert!(!format!("{request:?}").contains(PASSWORD), "{request:?}");
+        }
 
-    #[test]
-    fn an_answer_of_one_profile_fills_the_main_url_alone() {
-        let body = br#"[{"token":"p1","name":"main","url":"rtsp://192.0.2.9/1"}]"#;
-        let profiles = origin()
-            .check_stream_urls(&head(200, STREAMS), Some(body.to_vec()))
-            .expect("profiles");
-        assert_eq!(
-            (profiles.main_url().as_deref(), profiles.sub_url()),
-            (Some("rtsp://192.0.2.9/1"), None)
-        );
-    }
+        #[test]
+        fn the_profiles_of_an_answer_fill_the_main_url_then_the_sub_url() {
+            let body = br#"[{"token":"p1","name":"main","url":"rtsp://192.0.2.9/1"},
+                            {"token":"p2","name":"sub","url":"rtsp://192.0.2.9/2"},
+                            {"token":"p3","name":"third","url":"rtsp://192.0.2.9/3"}]"#;
+            let profiles = origin()
+                .check_stream_urls(&head(200, STREAMS), Some(body.to_vec()))
+                .expect("profiles");
+            assert_eq!(profiles.names(), ["main", "sub", "third"]);
+            assert_eq!(profiles.main_url().as_deref(), Some("rtsp://192.0.2.9/1"));
+            assert_eq!(profiles.sub_url().as_deref(), Some("rtsp://192.0.2.9/2"));
+        }
 
-    #[test]
-    fn an_answer_of_no_profile_is_refused() {
-        let refused = origin().check_stream_urls(&head(200, STREAMS), Some(b"[]".to_vec()));
-        assert_eq!(
-            refusal(refused).as_deref(),
-            Some("the daemon listed no usable stream")
-        );
-    }
+        #[test]
+        fn an_answer_of_one_profile_fills_the_main_url_alone() {
+            let body = br#"[{"token":"p1","name":"main","url":"rtsp://192.0.2.9/1"}]"#;
+            let profiles = origin()
+                .check_stream_urls(&head(200, STREAMS), Some(body.to_vec()))
+                .expect("profiles");
+            assert_eq!(
+                (profiles.main_url().as_deref(), profiles.sub_url()),
+                (Some("rtsp://192.0.2.9/1"), None)
+            );
+        }
 
-    #[test]
-    fn the_profiles_show_the_query_of_no_url() {
-        let body = br#"[{"token":"p1","name":"main",
-                         "url":"rtsp://192.0.2.9/1?key=a-sentinel-password"}]"#;
-        let profiles = origin()
-            .check_stream_urls(&head(200, STREAMS), Some(body.to_vec()))
-            .expect("profiles");
-        assert!(!format!("{profiles:?}").contains(PASSWORD), "{profiles:?}");
-    }
+        #[test]
+        fn an_answer_of_no_profile_is_refused() {
+            let refused = origin().check_stream_urls(&head(200, STREAMS), Some(b"[]".to_vec()));
+            assert_eq!(
+                refusal(refused).as_deref(),
+                Some("the daemon listed no usable stream")
+            );
+        }
 
-    #[test]
-    fn a_lookup_that_the_daemon_refuses_keeps_its_status() {
-        let body = Some(br#"{"error":"the camera refused the credentials"}"#.to_vec());
-        let refused = origin().check_stream_urls(&head(502, STREAMS), body);
-        assert!(
-            matches!(refused, Err(ClientError::Refused { status: 502, .. })),
-            "{refused:?}"
-        );
-    }
+        #[test]
+        fn the_profiles_show_the_query_of_no_url() {
+            let body = br#"[{"token":"p1","name":"main",
+                             "url":"rtsp://192.0.2.9/1?key=a-sentinel-password"}]"#;
+            let profiles = origin()
+                .check_stream_urls(&head(200, STREAMS), Some(body.to_vec()))
+                .expect("profiles");
+            assert!(!format!("{profiles:?}").contains(PASSWORD), "{profiles:?}");
+        }
 
-    #[test]
-    fn a_camera_is_added_with_a_post_at_the_cameras_route() {
-        let request = adding("rtsp://192.0.2.10/main", "").expect("a request");
-        assert_eq!(
-            (request.method().as_str(), request.url().as_str()),
-            ("POST", CAMERAS)
-        );
-    }
+        #[test]
+        fn a_lookup_that_the_daemon_refuses_keeps_its_status() {
+            let body = Some(br#"{"error":"the camera refused the credentials"}"#.to_vec());
+            let refused = origin().check_stream_urls(&head(502, STREAMS), body);
+            assert!(
+                matches!(refused, Err(ClientError::Refused { status: 502, .. })),
+                "{refused:?}"
+            );
+        }
 
-    #[test]
-    fn the_request_of_an_add_holds_the_form_as_iris_client_reads_it() {
-        let request = adding(" rtsp://192.0.2.10/main ", "  ").expect("a request");
-        let body = sent(&request);
-        assert_eq!(
-            (&body["id"], &body["name"]),
-            (&"cam8".into(), &"Garage".into())
-        );
-        assert_eq!(body["rtsp_url"], "rtsp://192.0.2.10/main");
-        assert!(body.get("sub_url").is_none(), "{body}");
-        assert_eq!(body["password"], PASSWORD);
-        assert_eq!(body["record"], serde_json::json!(["main", "sub"]));
-        assert_eq!(body["events"], serde_json::json!(["dahua_cgi"]));
-    }
+        #[test]
+        fn a_camera_is_added_with_a_post_at_the_cameras_route() {
+            let request = adding("rtsp://192.0.2.10/main", "").expect("a request");
+            assert_eq!(
+                (request.method().as_str(), request.url().as_str()),
+                ("POST", CAMERAS)
+            );
+        }
 
-    #[test]
-    fn a_typed_sub_url_is_sent() {
-        let request = adding("rtsp://192.0.2.10/main", "rtsp://192.0.2.10/sub").expect("a request");
-        assert_eq!(sent(&request)["sub_url"], "rtsp://192.0.2.10/sub");
-    }
+        #[test]
+        fn the_request_of_an_add_holds_the_form_as_iris_client_reads_it() {
+            let request = adding(" rtsp://192.0.2.10/main ", "  ").expect("a request");
+            let body = sent(&request);
+            assert_eq!(
+                (&body["id"], &body["name"]),
+                (&"cam8".into(), &"Garage".into())
+            );
+            assert_eq!(body["rtsp_url"], "rtsp://192.0.2.10/main");
+            assert!(body.get("sub_url").is_none(), "{body}");
+            assert_eq!(body["password"], PASSWORD);
+            assert_eq!(body["record"], serde_json::json!(["main", "sub"]));
+            assert_eq!(body["events"], serde_json::json!(["dahua_cgi"]));
+        }
 
-    #[test]
-    fn a_form_with_a_problem_names_it() {
-        let refused = adding("http://192.0.2.10/main", "");
-        assert!(
-            matches!(refused, Err(ClientError::Form { .. })),
-            "{refused:?}"
-        );
-        assert_eq!(
-            refusal(refused).as_deref(),
-            Some("the RTSP URL must start with rtsp://")
-        );
-    }
+        #[test]
+        fn a_typed_sub_url_is_sent() {
+            let request =
+                adding("rtsp://192.0.2.10/main", "rtsp://192.0.2.10/sub").expect("a request");
+            assert_eq!(sent(&request)["sub_url"], "rtsp://192.0.2.10/sub");
+        }
 
-    #[test]
-    fn the_request_of_an_add_shows_no_password() {
-        let request = adding("rtsp://192.0.2.10/main", "").expect("a request");
-        assert!(!format!("{request:?}").contains(PASSWORD), "{request:?}");
-    }
+        #[test]
+        fn a_form_with_a_problem_names_it() {
+            let refused = adding("http://192.0.2.10/main", "");
+            assert!(
+                matches!(refused, Err(ClientError::Form { .. })),
+                "{refused:?}"
+            );
+            assert_eq!(
+                refusal(refused).as_deref(),
+                Some("the RTSP URL must start with rtsp://")
+            );
+        }
 
-    #[test]
-    fn the_answer_of_an_add_gives_the_camera() {
-        let body = br#"{"id":"cam8","name":"Garage","provisioned":true}"#;
-        let added = origin()
-            .check_add_camera(
+        #[test]
+        fn the_request_of_an_add_shows_no_password() {
+            let request = adding("rtsp://192.0.2.10/main", "").expect("a request");
+            assert!(!format!("{request:?}").contains(PASSWORD), "{request:?}");
+        }
+
+        #[test]
+        fn the_answer_of_an_add_gives_the_camera() {
+            let body = br#"{"id":"cam8","name":"Garage","provisioned":true}"#;
+            let added = origin()
+                .check_add_camera(
+                    &head(201, CAMERAS),
+                    Some(body.to_vec()),
+                    " cam8 ".to_owned(),
+                )
+                .expect("a camera");
+            assert_eq!((added.id.as_str(), added.provisioned), ("cam8", true));
+        }
+
+        #[test]
+        fn an_answer_with_another_camera_is_refused() {
+            let body = br#"{"id":"cam9","name":"Garage","provisioned":true}"#;
+            let refused = origin().check_add_camera(
                 &head(201, CAMERAS),
                 Some(body.to_vec()),
-                " cam8 ".to_owned(),
-            )
-            .expect("a camera");
-        assert_eq!((added.id.as_str(), added.provisioned), ("cam8", true));
-    }
+                "cam8".to_owned(),
+            );
+            assert!(
+                matches!(refused, Err(ClientError::Answer { .. })),
+                "{refused:?}"
+            );
+        }
 
-    #[test]
-    fn an_answer_with_another_camera_is_refused() {
-        let body = br#"{"id":"cam9","name":"Garage","provisioned":true}"#;
-        let refused =
-            origin().check_add_camera(&head(201, CAMERAS), Some(body.to_vec()), "cam8".to_owned());
-        assert!(
-            matches!(refused, Err(ClientError::Answer { .. })),
-            "{refused:?}"
-        );
-    }
+        #[test]
+        fn an_add_that_the_daemon_refuses_keeps_its_status() {
+            let body = Some(br#"{"error":"a camera with this id exists"}"#.to_vec());
+            let refused = origin().check_add_camera(&head(409, CAMERAS), body, "cam8".to_owned());
+            assert!(
+                matches!(refused, Err(ClientError::Refused { status: 409, .. })),
+                "{refused:?}"
+            );
+        }
 
-    #[test]
-    fn an_add_that_the_daemon_refuses_keeps_its_status() {
-        let body = Some(br#"{"error":"a camera with this id exists"}"#.to_vec());
-        let refused = origin().check_add_camera(&head(409, CAMERAS), body, "cam8".to_owned());
-        assert!(
-            matches!(refused, Err(ClientError::Refused { status: 409, .. })),
-            "{refused:?}"
-        );
-    }
+        #[test]
+        fn a_camera_is_removed_with_a_delete_at_its_path() {
+            let request = origin().remove_camera("cam8").expect("a request");
+            assert_eq!(
+                (
+                    request.method().as_str(),
+                    request.url().as_str(),
+                    request.body()
+                ),
+                ("DELETE", "https://nvr.example:8443/api/cameras/cam8", None)
+            );
+        }
 
-    #[test]
-    fn a_camera_is_removed_with_a_delete_at_its_path() {
-        let request = origin().remove_camera("cam8").expect("a request");
-        assert_eq!(
-            (
-                request.method().as_str(),
-                request.url().as_str(),
-                request.body()
-            ),
-            ("DELETE", "https://nvr.example:8443/api/cameras/cam8", None)
-        );
-    }
+        #[test]
+        fn a_text_that_is_no_camera_id_gives_no_removal() {
+            assert_eq!(
+                refusal(origin().remove_camera("Front Door")).as_deref(),
+                Some("camera id \"Front Door\" must be 1-32 characters from [a-z0-9_-]")
+            );
+        }
 
-    #[test]
-    fn a_text_that_is_no_camera_id_gives_no_removal() {
-        assert_eq!(
-            refusal(origin().remove_camera("Front Door")).as_deref(),
-            Some("camera id \"Front Door\" must be 1-32 characters from [a-z0-9_-]")
-        );
-    }
+        #[test]
+        fn a_removal_answered_204_passes() {
+            let head = AnswerHead {
+                status: 204,
+                content_type: None,
+                final_url: "https://nvr.example:8443/api/cameras/cam8".to_owned(),
+            };
+            assert_eq!(origin().check_remove_camera(&head, None), Ok(()));
+        }
 
-    #[test]
-    fn a_removal_answered_204_passes() {
-        let head = AnswerHead {
-            status: 204,
-            content_type: None,
-            final_url: "https://nvr.example:8443/api/cameras/cam8".to_owned(),
-        };
-        assert_eq!(origin().check_remove_camera(&head, None), Ok(()));
-    }
+        #[test]
+        fn a_removal_that_the_daemon_refuses_keeps_its_status() {
+            let url = "https://nvr.example:8443/api/cameras/cam8";
+            let body = Some(br#"{"error":"the camera is configured"}"#.to_vec());
+            let refused = origin().check_remove_camera(&head(403, url), body);
+            assert!(
+                matches!(refused, Err(ClientError::Refused { status: 403, .. })),
+                "{refused:?}"
+            );
+        }
 
-    #[test]
-    fn a_removal_that_the_daemon_refuses_keeps_its_status() {
-        let url = "https://nvr.example:8443/api/cameras/cam8";
-        let body = Some(br#"{"error":"the camera is configured"}"#.to_vec());
-        let refused = origin().check_remove_camera(&head(403, url), body);
-        assert!(
-            matches!(refused, Err(ClientError::Refused { status: 403, .. })),
-            "{refused:?}"
-        );
-    }
+        #[test]
+        fn a_discovered_camera_has_its_label() {
+            let device = DiscoveredDevice {
+                endpoint: "urn:uuid:1".to_owned(),
+                host: "192.0.2.5".to_owned(),
+                port: 8080,
+                https: false,
+                name: Some("Garage".to_owned()),
+                hardware: None,
+                location: None,
+            };
+            assert_eq!(device_label(device), "Garage (http://192.0.2.5:8080)");
+        }
 
-    #[test]
-    fn a_discovered_camera_has_its_label() {
-        let device = DiscoveredDevice {
-            endpoint: "urn:uuid:1".to_owned(),
-            host: "192.0.2.5".to_owned(),
-            port: 8080,
-            https: false,
-            name: Some("Garage".to_owned()),
-            hardware: None,
-            location: None,
-        };
-        assert_eq!(device_label(device), "Garage (http://192.0.2.5:8080)");
-    }
-
-    #[test]
-    fn a_default_port_follows_its_scheme() {
-        assert_eq!(port_for_scheme(80, DeviceScheme::Https), 443);
-        assert_eq!(port_for_scheme(443, DeviceScheme::Http), 80);
-        assert_eq!(port_for_scheme(8080, DeviceScheme::Https), 8080);
+        #[test]
+        fn a_default_port_follows_its_scheme() {
+            assert_eq!(port_for_scheme(80, DeviceScheme::Https), 443);
+            assert_eq!(port_for_scheme(443, DeviceScheme::Http), 80);
+            assert_eq!(port_for_scheme(8080, DeviceScheme::Https), 8080);
+        }
     }
 }

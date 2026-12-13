@@ -70,6 +70,30 @@ private func bounded<T: Sendable>(_ call: @escaping @Sendable () async -> T) asy
     }
 }
 
+/// Waits until a session of this process hears its first message within a third of `limit`,
+/// and for ten seconds at most.
+///
+/// A test whose session must hear from its fixture inside a limit of silence waits so first.
+/// The limit of a session runs from its first `receive()`, so it covers the handshake. The
+/// tests of a run start together, and many of them open a connection at once. In an iOS
+/// simulator the handshake of a session can then outlast a limit of 300 milliseconds. Such a
+/// session ends as silent before its fixture sees it, which is not what the test is about.
+private func unhurried(within limit: Duration) async throws {
+    let begun = ContinuousClock.now
+    while ContinuousClock.now - begun < .seconds(10) {
+        let fixture = try await LiveFixture([.binary(3)])
+        defer { fixture.stop() }
+        let socket = LiveSockets().socket(to: fixture.url, bearer: bearer)
+        let asked = ContinuousClock.now
+        let first = await socket.receive()
+        let took = ContinuousClock.now - asked
+        socket.close()
+        if first == .message(Data(count: 3)), took < limit / 3 {
+            return
+        }
+    }
+}
+
 @Test func aSessionThatHearsNothingAfterItsHandshakeFails() async throws {
     let fixture = try await LiveFixture([])
     defer { fixture.stop() }
@@ -98,6 +122,7 @@ private func bounded<T: Sendable>(_ call: @escaping @Sendable () async -> T) asy
 }
 
 @Test func aSessionThatGoesSilentAfterAMessageFails() async throws {
+    try await unhurried(within: .milliseconds(300))
     let fixture = try await LiveFixture([.binary(3)])
     defer { fixture.stop() }
     let socket = LiveSockets(silence: .milliseconds(300)).socket(to: fixture.url, bearer: bearer)
@@ -122,6 +147,7 @@ private func bounded<T: Sendable>(_ call: @escaping @Sendable () async -> T) asy
         steps.append(.wait(.milliseconds(100)))
     }
     steps.append(.close(1000))
+    try await unhurried(within: .milliseconds(300))
     let fixture = try await LiveFixture(steps)
     defer { fixture.stop() }
     let socket = LiveSockets(silence: .milliseconds(300)).socket(to: fixture.url, bearer: bearer)
@@ -137,6 +163,37 @@ private func bounded<T: Sendable>(_ call: @escaping @Sendable () async -> T) asy
     }
     #expect(all == Array(repeating: .message(Data(count: 3)), count: 8) + [.ended(.closed, nil)])
     #expect(ContinuousClock.now - begun > .milliseconds(600))
+}
+
+/// The limit is that of a wait for a message. A reader that spends longer than the limit on
+/// one message and then waits a little for the next has not met a silent session.
+@Test func theTimeAReaderSpendsOnAMessageIsNoSilence() async throws {
+    try await unhurried(within: .milliseconds(600))
+    let fixture = try await LiveFixture([.binary(3), .wait(.milliseconds(1000)), .binary(5)])
+    defer { fixture.stop() }
+    let socket = LiveSockets(silence: .milliseconds(600)).socket(to: fixture.url, bearer: bearer)
+    let first = await bounded { await socket.receive() }
+    #expect(first == .message(Data(count: 3)))
+    try await Task.sleep(for: .milliseconds(800))
+    let second = await bounded { await socket.receive() }
+    #expect(second == .message(Data(count: 5)))
+    socket.close()
+}
+
+@Test func aSessionWhoseReaderIsAwayIsNotEndedAsSilent() async throws {
+    try await unhurried(within: .milliseconds(300))
+    let fixture = try await LiveFixture([.binary(3)])
+    defer { fixture.stop() }
+    let socket = LiveSockets(silence: .milliseconds(300)).socket(to: fixture.url, bearer: bearer)
+    let first = await bounded { await socket.receive() }
+    #expect(first == .message(Data(count: 3)))
+    // No receive waits for longer than the limit, and the daemon sends nothing.
+    try await Task.sleep(for: .milliseconds(700))
+    #expect(fixture.endedByPeer == 0)
+    let begun = ContinuousClock.now
+    let end = await bounded { await socket.receive() }
+    #expect(end == .ended(.failed, "nothing arrived for 300 milliseconds"))
+    #expect(ContinuousClock.now - begun >= .milliseconds(300))
 }
 
 @Test func aSilentSessionGivesItsEndAgain() async throws {
@@ -160,6 +217,7 @@ private func bounded<T: Sendable>(_ call: @escaping @Sendable () async -> T) asy
 }
 
 @Test func aSilentSessionIsClosedToTheDaemon() async throws {
+    try await unhurried(within: .milliseconds(300))
     let fixture = try await LiveFixture([])
     defer { fixture.stop() }
     let socket = LiveSockets(silence: .milliseconds(300)).socket(to: fixture.url, bearer: bearer)
@@ -212,6 +270,28 @@ private func bounded<T: Sendable>(_ call: @escaping @Sendable () async -> T) asy
         Issue.record("the waiting receive did not end within five seconds")
         return
     }
+    #expect(end == .ended(.closed, nil))
+}
+
+/// What cancels the task of a reader closes the session, so the wait of a cancelled task is
+/// not timed: it lasts past the limit, and the session is not closed to the daemon.
+@Test func theWaitOfACancelledTaskOutlastsTheLimit() async throws {
+    let fixture = try await LiveFixture([])
+    defer { fixture.stop() }
+    let socket = LiveSockets(silence: .milliseconds(300)).socket(to: fixture.url, bearer: bearer)
+    let returned = Mutex(false)
+    let waiting = Task {
+        let end = await socket.receive()
+        returned.withLock { $0 = true }
+        return end
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    waiting.cancel()
+    try await Task.sleep(for: .milliseconds(600))
+    #expect(!returned.withLock { $0 })
+    #expect(fixture.endedByPeer == 0)
+    socket.close()
+    let end = await bounded { await waiting.value }
     #expect(end == .ended(.closed, nil))
 }
 
@@ -357,6 +437,18 @@ private func bounded<T: Sendable>(_ call: @escaping @Sendable () async -> T) asy
         _ = await sockets.socket(to: url, bearer: bearer).receive()
     }
     #expect(server.heads.count == 2 && !server.heads[1].lowercased().contains("cookie"))
+}
+
+@Test func aRefusedHandshakeIsNotAnsweredFromACache() async throws {
+    let reply = Reply.answer(status: 404, headers: ["Cache-Control: max-age=3600"])
+    let server = try await FixtureServer(reply)
+    defer { server.stop() }
+    let url = "ws://127.0.0.1:\(server.port)/api/streams/cam1/audio/live"
+    let sockets = LiveSockets()
+    for _ in 0..<2 {
+        _ = await sockets.socket(to: url, bearer: bearer).receive()
+    }
+    #expect(server.heads.count == 2)
 }
 
 @Test func closingASessionEndsAReceiveThatWaits() async throws {

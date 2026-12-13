@@ -13,12 +13,16 @@ struct ConnectView: View {
     var body: some View {
         Form {
             Section("Daemon") {
-                TextField("https://nvr.example:8443", text: $connection.originText)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.URL)
-                    #endif
+                // The example is the prompt of the field, in its own words: a title that is
+                // a URL is drawn as a link, and as the label of the row on a Mac.
+                TextField(
+                    "Origin", text: $connection.originText,
+                    prompt: Text(verbatim: "https://nvr.example:8443")
+                )
+                .typedAsItIs()
+                #if os(iOS)
+                    .keyboardType(.URL)
+                #endif
                 SecureField("Bearer token", text: $bearer)
                 Button("Connect") {
                     let typed = bearer
@@ -28,13 +32,24 @@ struct ConnectView: View {
             }
             if let refusal {
                 Section {
-                    Text(refusal.message)
-                    Text(refusal.advice)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    RefusalWords(refusal: refusal)
                 }
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// What a refusal says: what was refused, and fainter under it, what to do about it. The
+/// two are two views. So a form gives each a row, and a stack sets one over the other at
+/// the spacing that it is made with.
+struct RefusalWords: View {
+    let refusal: Refusal
+
+    var body: some View {
+        Text(refusal.message)
+        Text(refusal.advice)
+            .font(.callout)
+            .foregroundStyle(.secondary)
     }
 }
